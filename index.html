@@ -753,7 +753,9 @@ body.risala-mode #layer-tree .geo-places-now-group{
   font-weight: 600;
   color: var(--ink-soft);
   margin: 0 0 6px;
+  flex: 0 0 auto;
 }
+.popup-info-card .mini-label:empty{ display: none; }
 .popup-info-card p{
   margin: 0;
   font-size: 16px;
@@ -765,6 +767,17 @@ body.risala-mode #layer-tree .geo-places-now-group{
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
+
+/* GeoHamish rich-text paragraphs: Arabic 16pt RTL, English 14pt LTR */
+.popup-info-card .info-para{
+  margin: 0 0 1.1em;
+  line-height: 2.1;
+}
+.popup-info-card .info-para:last-child{ margin-bottom: 0; }
+.popup-info-card .info-ar{ direction: rtl; text-align: right; font-size: 16pt; }
+.popup-info-card .info-en{ direction: ltr; text-align: left; font-size: 14pt; }
+.popup-info-card .info-para sup,
+.popup-info-card .info-para sub{ line-height: 0; }
 
 /* Scrollbar polish for panel & popup */
 #layer-panel::-webkit-scrollbar, .popup-info-card p::-webkit-scrollbar{ width: 6px; }

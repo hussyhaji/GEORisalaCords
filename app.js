@@ -8,6 +8,7 @@
 const SUPABASE_URL = 'https://yrlpnxinqtugjzmrzidd.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_MvInXUZZezxug9fnbdp1MQ_7QrRGtok';
 const SUPABASE_TABLE = 'RisalaCoordinates';
+const GEOHAMISH_TABLE = 'GeoHamish';
 
 // Display labels for the popup card — rename here to change vocabulary
 // anywhere in the UI without touching the rendering logic below.
@@ -300,13 +301,14 @@ if (typeof window.initMapMeasure === 'function'){
 }
 
 const sourceExtentFeatures = []; // used to fit the view once loaded
+let geoHamishInfo = new Map();
 
-async function fetchSupabaseRows(){
+async function fetchSupabaseRows(table = SUPABASE_TABLE, order = 'Srno.asc'){
   const pageSize = 1000;
   const all = [];
   for (let from = 0; ; from += pageSize){
-    const url = SUPABASE_URL + '/rest/v1/' + SUPABASE_TABLE +
-      '?select=*&order=Srno.asc&limit=' + pageSize + '&offset=' + from;
+    const url = SUPABASE_URL + '/rest/v1/' + encodeURIComponent(table) +
+      '?select=*' + (order ? '&order=' + order : '') + '&limit=' + pageSize + '&offset=' + from;
     const res = await fetch(url, { headers: { apikey: SUPABASE_KEY } });
     if (!res.ok) throw new Error(`Supabase ${res.status}: ${await res.text()}`);
     const page = await res.json();
@@ -319,6 +321,133 @@ async function fetchSupabaseRows(){
     Object.keys(r).forEach(k => { o[k] = r[k] == null ? '' : String(r[k]); });
     return o;
   });
+}
+
+// GeoHamish: extra information keyed by place name (الموقع), holding HTML in المعلومات.
+// Names are matched loosely: diacritics/tatweel stripped, alef/ya/ta-marbuta variants unified.
+function normalizePlaceName(s){
+  return String(s == null ? '' : s)
+    .normalize('NFKC')
+    .replace(/[\u0640\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+    .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+// Exact match on the normalized name wins; otherwise the longest GeoHamish place that appears
+// as whole words inside the name (e.g. "ماهورا من الهند" -> "ماهورا").
+function findGeoHamishInfo(name){
+  const full = normalizePlaceName(name);
+  if (!full) return '';
+  if (geoHamishInfo.has(full)) return geoHamishInfo.get(full);
+  const padded = ' ' + full + ' ';
+  let best = '';
+  geoHamishInfo.forEach((_, key) => {
+    if (key.length > best.length && padded.includes(' ' + key + ' ')) best = key;
+  });
+  return best ? geoHamishInfo.get(best) : '';
+}
+
+async function fetchGeoHamishInfo(){
+  const map = new Map();
+  try{
+    const rows = await fetchSupabaseRows(GEOHAMISH_TABLE, '');
+    rows.forEach(r => {
+      const key = normalizePlaceName(r['الموقع']);
+      const html = r['المعلومات'];
+      if (!key || !html.trim()) return;
+      map.set(key, map.has(key) ? map.get(key) + '<br><br>' + html : html);
+    });
+  }catch(err){
+    console.warn('GeoHamish load error (popups fall back to default info):', err);
+  }
+  return map;
+}
+
+// Whitelist sanitizer: keeps rich-text formatting (bold, italic, highlight, sup/sub, colours,
+// lists, links...) and drops scripts, event handlers and unsafe URLs/styles.
+const INFO_ALLOWED_TAGS = new Set(['B','STRONG','I','EM','U','S','STRIKE','DEL','INS','MARK','SUP','SUB','SMALL',
+  'BIG','BR','P','DIV','SPAN','FONT','H1','H2','H3','H4','H5','H6','UL','OL','LI','BLOCKQUOTE','HR','A','CODE',
+  'PRE','TABLE','THEAD','TBODY','TR','TD','TH','CENTER','Q','CITE','ABBR']);
+const INFO_ALLOWED_ATTRS = new Set(['style','class','dir','lang','title','color','size','face','align','colspan','rowspan','href','target','rel']);
+
+function sanitizeInfoHtml(html){
+  const doc = new DOMParser().parseFromString('<body>' + html + '</body>', 'text/html');
+  const clean = node => {
+    Array.from(node.childNodes).forEach(child => {
+      if (child.nodeType === Node.TEXT_NODE) return;
+      if (child.nodeType !== Node.ELEMENT_NODE || !INFO_ALLOWED_TAGS.has(child.tagName)){
+        if (child.nodeType === Node.ELEMENT_NODE && /^(SCRIPT|STYLE|IFRAME|OBJECT|EMBED|NOSCRIPT|TEMPLATE)$/.test(child.tagName)){
+          child.remove();
+        }else if (child.nodeType === Node.ELEMENT_NODE){
+          clean(child);
+          child.replaceWith(...Array.from(child.childNodes));
+        }else{
+          child.remove();
+        }
+        return;
+      }
+      Array.from(child.attributes).forEach(attr => {
+        const name = attr.name.toLowerCase();
+        const val = attr.value;
+        if (!INFO_ALLOWED_ATTRS.has(name)
+          || (name === 'href' && !/^(https?:|mailto:|#)/i.test(val.trim()))
+          || (name === 'style' && /url\s*\(|expression|@import|position\s*:|javascript:/i.test(val))){
+          child.removeAttribute(attr.name);
+        }
+      });
+      if (child.tagName === 'A'){
+        child.setAttribute('target', '_blank');
+        child.setAttribute('rel', 'noopener noreferrer');
+      }
+      clean(child);
+    });
+  };
+  clean(doc.body);
+  return paragraphizeInfo(doc);
+}
+
+// Splits cleaned HTML into paragraphs (at <br> runs and block elements) and tags each as
+// Arabic (RTL, 16pt) or English (LTR, 12pt) by whichever script dominates its text.
+function paragraphizeInfo(doc){
+  const BLOCK = /^(P|DIV|H[1-6]|UL|OL|BLOCKQUOTE|TABLE|HR|PRE|CENTER)$/;
+  const out = doc.createElement('div');
+  let current = null;
+
+  const addPara = el => {
+    const text = el.textContent;
+    const ar = (text.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+    const lat = (text.match(/[A-Za-z]/g) || []).length;
+    const isLatin = lat > ar;
+    el.classList.add('info-para', isLatin ? 'info-en' : 'info-ar');
+    el.setAttribute('dir', isLatin ? 'ltr' : 'rtl');
+    out.appendChild(el);
+  };
+  const flush = () => {
+    if (current && current.textContent.trim()) addPara(current);
+    current = null;
+  };
+
+  Array.from(doc.body.childNodes).forEach(node => {
+    if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BR'){
+      flush();
+    }else if (node.nodeType === Node.ELEMENT_NODE && BLOCK.test(node.tagName)){
+      flush();
+      if (node.textContent.trim()){
+        const wrap = doc.createElement('div');
+        wrap.appendChild(node);
+        addPara(wrap);
+      }
+    }else{
+      if (!current) current = doc.createElement('div');
+      current.appendChild(node);
+    }
+  });
+  flush();
+  return out.innerHTML;
 }
 
 // Loading bar: fills toward 90% while the data downloads, hits 100% when it's in, then the
@@ -346,7 +475,8 @@ const ldTimer = setInterval(() => {
   setLoadingProgress(Math.min(90, (Date.now() - loadingStart) / LOADING_RAMP_MS * 90));
 }, 100);
 
-fetchSupabaseRows().then(rows => {
+Promise.all([fetchSupabaseRows(), fetchGeoHamishInfo()]).then(([rows, infoMap]) => {
+  geoHamishInfo = infoMap;
   buildLayersFromRows(rows);
   const wait = Math.max(0, LOADING_MIN_MS - (Date.now() - loadingStart));
   setTimeout(() => {
@@ -370,6 +500,7 @@ function buildLayersFromRows(rows){
       map,
       rows,
       normalizeColor,
+      getInfoHtml: findGeoHamishInfo,
       getZoomResponsiveScale
     });
   }
@@ -403,6 +534,7 @@ function buildLayersFromRows(rows){
       risalaLongitude: Number.isNaN(risalaLon) ? lon : risalaLon,
       SubLayer: sub,
       Information: row.Information,
+      InformationHtml: findGeoHamishInfo(row.Name),
       Pincolor: normalizeColor(row.Pincolor, row.color),
       color: row.color,
       adjust: row.adjust,
@@ -906,7 +1038,13 @@ function openPopup(feature){
   document.getElementById('popup-longorg').textContent = feature.get('LongORG') ?? '—';
 
   document.getElementById('popup-info-label').textContent = LABELS.info;
-  document.getElementById('popup-info').textContent = feature.get('Information') || 'No further information available.';
+  const infoEl = document.getElementById('popup-info');
+  const infoHtml = feature.get('InformationHtml');
+  if (infoHtml){
+    infoEl.innerHTML = sanitizeInfoHtml(infoHtml);
+  }else{
+    infoEl.textContent = feature.get('Information') || 'No further information available.';
+  }
 
   // Tie the header's accent stripe to this feature's own pin colour.
   const header = document.querySelector('.popup-header');

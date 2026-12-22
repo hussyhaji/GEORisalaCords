@@ -104,6 +104,7 @@
         LongORG: row.LongORG,
         SubLayer: subLayerName,
         Information: row.categoryNOW || 'GeoPlaces NOW point',
+        InformationHtml: typeof options.getInfoHtml === 'function' ? options.getInfoHtml(name) : '',
         adjustNOW: row.adjustNOW,
         Pincolor: pinColor,
         PincolorNOW: pinColor,
