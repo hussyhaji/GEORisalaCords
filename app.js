@@ -324,31 +324,13 @@ async function fetchSupabaseRows(table = SUPABASE_TABLE, order = 'Srno.asc'){
 }
 
 // GeoHamish: extra information keyed by place name (الموقع), holding HTML in المعلومات.
-// Names are matched loosely: diacritics/tatweel stripped, alef/ya/ta-marbuta variants unified.
+// Names must match exactly; only surrounding/repeated whitespace is ignored.
 function normalizePlaceName(s){
-  return String(s == null ? '' : s)
-    .normalize('NFKC')
-    .replace(/[\u0640\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
-    .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627')
-    .replace(/\u0649/g, '\u064A')
-    .replace(/\u0629/g, '\u0647')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 }
 
-// Exact match on the normalized name wins; otherwise the longest GeoHamish place that appears
-// as whole words inside the name (e.g. "ماهورا من الهند" -> "ماهورا").
 function findGeoHamishInfo(name){
-  const full = normalizePlaceName(name);
-  if (!full) return '';
-  if (geoHamishInfo.has(full)) return geoHamishInfo.get(full);
-  const padded = ' ' + full + ' ';
-  let best = '';
-  geoHamishInfo.forEach((_, key) => {
-    if (key.length > best.length && padded.includes(' ' + key + ' ')) best = key;
-  });
-  return best ? geoHamishInfo.get(best) : '';
+  return geoHamishInfo.get(normalizePlaceName(name)) || '';
 }
 
 async function fetchGeoHamishInfo(){
@@ -410,6 +392,48 @@ function sanitizeInfoHtml(html){
   return paragraphizeInfo(doc);
 }
 
+// Wraps text inside ( ) only (brackets included) in span.info-brk, even when the
+// brackets are separated by inline tags such as <sup>. Depth resets for every paragraph.
+function markBrackets(el){
+  const doc = el.ownerDocument;
+  const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+
+  let depth = 0;
+  nodes.forEach(node => {
+    const segments = [];
+    let buf = '';
+    let bufInside = false;
+    for (const ch of node.nodeValue){
+      if (ch === '(') depth++;
+      const inside = depth > 0;
+      if (inside !== bufInside && buf){
+        segments.push([buf, bufInside]);
+        buf = '';
+      }
+      bufInside = inside;
+      buf += ch;
+      if (ch === ')' && depth > 0) depth--;
+    }
+    if (buf) segments.push([buf, bufInside]);
+    if (!segments.some(s => s[1])) return;
+
+    const frag = doc.createDocumentFragment();
+    segments.forEach(([text, inside]) => {
+      if (inside){
+        const span = doc.createElement('span');
+        span.className = 'info-brk';
+        span.textContent = text;
+        frag.appendChild(span);
+      }else{
+        frag.appendChild(doc.createTextNode(text));
+      }
+    });
+    node.replaceWith(frag);
+  });
+}
+
 // Splits cleaned HTML into paragraphs (at <br> runs and block elements) and tags each as
 // Arabic (RTL, 16pt) or English (LTR, 12pt) by whichever script dominates its text.
 function paragraphizeInfo(doc){
@@ -424,6 +448,8 @@ function paragraphizeInfo(doc){
     const isLatin = lat > ar;
     el.classList.add('info-para', isLatin ? 'info-en' : 'info-ar');
     el.setAttribute('dir', isLatin ? 'ltr' : 'rtl');
+    if (/^\s*refer\b/i.test(text)) el.classList.add('info-ref');
+    markBrackets(el);
     out.appendChild(el);
   };
   const flush = () => {
