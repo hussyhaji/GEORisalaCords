@@ -473,6 +473,12 @@ function paragraphizeInfo(doc){
     }
   });
   flush();
+
+  // The last English paragraph is the source when it contains italics (the cited title): show it at 10pt.
+  const lastEnglish = Array.from(out.children).filter(el => el.classList.contains('info-en')).pop();
+  if (lastEnglish && Array.from(lastEnglish.querySelectorAll('i, em, cite, [style*="italic" i]')).some(el => el.textContent.trim())){
+    lastEnglish.classList.add('info-ref');
+  }
   return out.innerHTML;
 }
 
