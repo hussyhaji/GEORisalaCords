@@ -5,7 +5,7 @@
    ================================================================ */
 (function(){
   const LIGHT_GRATICULE_COLOR = 'rgba(255, 255, 255, 0.28)';
-  const DARK_GRATICULE_COLOR = '#000000';
+  const DARK_GRATICULE_COLOR = 'rgba(0, 0, 0, 0.45)';
 
   function formatLat(lat){
     const abs = Math.abs(lat);
@@ -27,63 +27,60 @@
       return null;
     }
 
-    const latLabelStyle = new ol.style.Text({
-      font: '700 10px Amiri, serif',
-      fill: new ol.style.Fill({ color: 'rgba(255,255,255,0.98)' }),
-      stroke: new ol.style.Stroke({ color: 'rgba(0,0,0,0.45)', width: 1.2 }),
-      backgroundFill: new ol.style.Fill({ color: 'rgba(17, 20, 28, 0.38)' }),
-      padding: [1, 4, 1, 4],
-      offsetX: -8
-    });
+    // OpenLayers copies the label styles when the layer is created, so they cannot be recoloured
+    // later: one grid for the satellite map, one for the white background, only one shown at a time.
+    function makeGrid(theme){
+      const labelStyle = (offset) => new ol.style.Text({
+        font: '700 11px Amiri, serif',
+        fill: new ol.style.Fill({ color: theme.text }),
+        stroke: new ol.style.Stroke({ color: theme.halo, width: 1.2 }),
+        backgroundFill: new ol.style.Fill({ color: theme.box }),
+        padding: [1, 4, 1, 4],
+        ...offset
+      });
 
-    const lonLabelStyle = new ol.style.Text({
-      font: '700 10px Amiri, serif',
-      fill: new ol.style.Fill({ color: 'rgba(255,255,255,0.98)' }),
-      stroke: new ol.style.Stroke({ color: 'rgba(0,0,0,0.45)', width: 1.2 }),
-      backgroundFill: new ol.style.Fill({ color: 'rgba(17, 20, 28, 0.38)' }),
-      padding: [1, 4, 1, 4],
-      offsetY: -8
-    });
+      // Limited intervals keep the grid readable and avoid heavy clutter.
+      const grid = new ol.layer.Graticule({
+        properties: { title: 'خطوط الطول والعرض', isGraticuleLayer: true },
+        showLabels: true,
+        lonLabelFormatter: formatLon,
+        latLabelFormatter: formatLat,
+        lonLabelStyle: labelStyle({ textBaseline: 'bottom', offsetY: -8 }),
+        latLabelStyle: labelStyle({ textAlign: 'end', offsetX: -8 }),
+        latLabelPosition: 0.99,
+        lonLabelPosition: 0.02,
+        visible: false,
+        wrapX: true,
+        targetSize: 170,
+        intervals: [60, 30, 20, 10, 5, 2, 1, 0.5],
+        strokeStyle: new ol.style.Stroke({ color: theme.line, width: 1, lineDash: [6, 6] })
+      });
+      grid.setZIndex(3);
+      map.addLayer(grid);
+      return grid;
+    }
 
-    const strokeStyle = new ol.style.Stroke({
-      color: LIGHT_GRATICULE_COLOR,
-      width: 1,
-      lineDash: [6, 6]
-    });
+    const lightGrid = makeGrid({ line: LIGHT_GRATICULE_COLOR, text: '#ffffff', halo: 'rgba(0,0,0,0.45)', box: 'rgba(17,20,28,0.38)' });
+    const darkGrid = makeGrid({ line: DARK_GRATICULE_COLOR, text: '#1f2933', halo: '#ffffff', box: 'rgba(255,255,255,0.85)' });
+    let wanted = true;
+    let dark = false;
 
-    // Limited intervals keep the grid readable and avoid heavy clutter.
-    const gridLayer = new ol.layer.Graticule({
-      properties: {
-        title: 'خطوط الطول والعرض',
-        isGraticuleLayer: true
-      },
-      showLabels: true,
-      lonLabelFormatter: formatLon,
-      latLabelFormatter: formatLat,
-      lonLabelStyle: lonLabelStyle,
-      latLabelStyle: latLabelStyle,
-      latLabelPosition: 0.99,
-      lonLabelPosition: 0.02,
-      visible: true,
-      wrapX: true,
-      targetSize: 170,
-      intervals: [60, 30, 20, 10, 5, 2, 1, 0.5],
-      strokeStyle
-    });
-
-    gridLayer.setZIndex(3);
-    map.addLayer(gridLayer);
+    function sync(){
+      lightGrid.setVisible(wanted && !dark);
+      darkGrid.setVisible(wanted && dark);
+    }
 
     function setVisible(visible){
-      gridLayer.setVisible(Boolean(visible));
+      wanted = Boolean(visible);
+      sync();
     }
 
     function toggle(){
-      setVisible(!gridLayer.getVisible());
+      setVisible(!wanted);
     }
 
     function getVisible(){
-      return gridLayer.getVisible();
+      return wanted;
     }
 
     function getSwatchColor(){
@@ -91,12 +88,13 @@
     }
 
     function setLineColor(useDarkLines){
-      strokeStyle.setColor(useDarkLines ? DARK_GRATICULE_COLOR : LIGHT_GRATICULE_COLOR);
-      map.render();
+      dark = Boolean(useDarkLines);
+      sync();
     }
 
+    sync();
+
     return {
-      layer: gridLayer,
       setVisible,
       setLineColor,
       toggle,

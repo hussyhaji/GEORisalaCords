@@ -167,7 +167,6 @@
       feature.set('lineAnimProgress', easedT);
       feature.setGeometry(new ol.geom.LineString(getPartialLineCoordinates(fullCoords, easedT)));
       feature.set('lineGlowPoint', new ol.geom.Point(feature.getGeometry().getLastCoordinate()));
-      map.render();
 
       if (rawT < 1){
         requestAnimationFrame(frame);
@@ -181,8 +180,8 @@
     requestAnimationFrame(frame);
   }
 
-  function styleForFeature(feature, includeHiddenLines){
-    if (feature.get('hideInRisalaMode') && !includeHiddenLines){
+  function styleForFeature(feature, risalaModeActive){
+    if (feature.get('hideInRisalaMode') && risalaModeActive){
       return null;
     }
 
@@ -215,7 +214,7 @@
         geometry: feature.get('labelPoint'),
         text: new ol.style.Text({
           text: labelProgress > 0 ? label : '',
-          font: '700 16px Amiri, serif',
+          font: `700 ${window.innerWidth <= 700 ? 13 : 16}px Amiri, serif`,
           fill: new ol.style.Fill({ color: colorWithAlpha('#FFFFFF', labelProgress) }),
           stroke: new ol.style.Stroke({ color: colorWithAlpha('#000000', 0.8 * labelProgress), width: 3 }),
           backgroundFill: new ol.style.Fill({ color: colorWithAlpha(color, labelProgress) }),
@@ -277,7 +276,6 @@
       [0, 28]
     );
     greenwichFeature.set('hideInRisalaMode', true);
-    greenwichFeature.set('risalaModeActive', false);
     source.addFeature(greenwichFeature);
 
     runWhenMapReady(map, () => {
@@ -315,7 +313,6 @@
             isGuideLine: true
           });
           feature.set('hideInRisalaMode', true);
-          feature.set('risalaModeActive', risalaModeActive);
 
           source.addFeature(feature);
 
@@ -335,7 +332,7 @@
 
     const layer = new ol.layer.Vector({
       source,
-      style: (feature) => styleForFeature(feature, false),
+      style: (feature) => styleForFeature(feature, risalaModeActive),
       properties: {
         title: 'الخطوط',
         isArabicLinesLayer: true
@@ -343,38 +340,19 @@
       visible: true
     });
 
-    const secondaryLayer = new ol.layer.Vector({
-      source,
-      style: (feature) => styleForFeature(feature, true),
-      visible: true,
-      properties: {
-        isArabicLinesSecondaryLayer: true
-      }
-    });
-
     layer.setZIndex(6);
-    secondaryLayer.setZIndex(6);
     map.addLayer(layer);
-    map.addLayer(secondaryLayer);
 
     function setRisalaMode(active){
       risalaModeActive = Boolean(active);
-      source.getFeatures().forEach((feature) => {
-        if (feature.get('hideInRisalaMode')){
-          feature.set('risalaModeActive', risalaModeActive);
-        }
-      });
-      secondaryLayer.setVisible(!risalaModeActive);
-      map.render();
+      layer.changed();
     }
 
     return {
       layer,
-      secondaryLayer,
       setRisalaMode,
       setVisible(visible){
         layer.setVisible(Boolean(visible));
-        secondaryLayer.setVisible(Boolean(visible) && !risalaModeActive);
       },
       getVisible(){
         return layer.getVisible();

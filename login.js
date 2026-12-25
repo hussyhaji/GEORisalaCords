@@ -150,7 +150,7 @@ window.addEventListener('load', function(){ pageReady = true; });
  if (shown >= 100) {
   done = true;
   document.body.classList.add('leaving');
-  setTimeout(function(){ location.href = REDIRECT_TO; }, 900);
+  setTimeout(function(){ location.replace(REDIRECT_TO); /* replace: Back must not return to this splash */ }, 900);
   return;
  }
  requestAnimationFrame(step);

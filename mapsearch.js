@@ -4,8 +4,7 @@ const $=id=>document.getElementById(id);
 const fmt=n=>n.toLocaleString('ar');
 const norm=s=>(s||'').replace(/[\u064B-\u065F\u0670\u0640]/g,'').replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/\s+/g,' ').trim();
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const BLOBS=new Map(); /* filename -> blob URL of the cached image */
-const src=f=>BLOBS.get(f)||IMG_DIR+encodeURIComponent(f);
+const BLOBS=new Map(); /* filename -> blob URL of the opened image */
 const drawer=matchMedia('(max-width:900px),(max-height:520px)');
 let MAPS=[],NAMES=[],cur=null,act=-1;
 
@@ -32,59 +31,55 @@ function build(list){
 }
 async function init(){
  let list;
+ const thumbs=fetch(IMG_DIR+'thumbs/index.json').then(r=>r.ok?r.json():{}).catch(()=>({}));
  try{const r=await fetch(JSON_URL);if(!r.ok)throw 0;list=fromVia(await r.json())}
  catch(e){loadFail();return}
- try{await preload(list)}catch(e){console.warn('preload',e)} /* the gallery still works from the network */
+ THUMBS=await thumbs;
  build(list);
- hideLoader();
+ prepareCache(list);
 }
 
-/* ---- First visit: download every map behind a loading screen and keep it in the browser cache ----
-   The cache key includes the file size from the JSON, so a replaced image is downloaded again.
-   To force everyone to download again, change the CACHE name. */
+/* ---- Images ----
+   The gallery shows small previews (oldmaps/thumbs, made by make-thumbs.py). The full image is downloaded
+   when a map is opened and kept in the browser cache, so it opens at once next time. The cache key includes
+   the file size from the JSON, so a replaced image is downloaded again. */
 const CACHE='oldmaps-v1';
-async function preload(list){
- let cache=null;
- try{cache=await caches.open(CACHE)}catch(e){} /* unavailable without https/localhost */
- const items=list.map(m=>({f:m.f,size:m.s,url:new URL(IMG_DIR+encodeURIComponent(m.f)+'?s='+m.s,location.href).href}));
- const keep=(it,blob)=>BLOBS.set(it.f,URL.createObjectURL(blob));
- const missing=[];
- for(const it of items){
-  const hit=cache&&await cache.match(it.url).catch(()=>null);
-  if(hit)keep(it,await hit.blob());else missing.push(it);
- }
- if(cache){
-  const valid=new Set(items.map(it=>it.url));
-  for(const k of await cache.keys())if(!valid.has(k.url))await cache.delete(k);
- }
- if(!missing.length)return;
-
- const total=missing.reduce((a,it)=>a+it.size,0)||1,got=new Map();let done=0;
- const draw=()=>{
-  const n=[...got.values()].reduce((a,b)=>a+b,0),pct=done===missing.length?100:Math.min(99,Math.floor(n/total*100));
-  $('ldFill').style.width=pct+'%';$('ldBar').setAttribute('aria-valuenow',pct);
-  $('ldPct').textContent=fmt(pct)+'٪';
-  $('ldCount').textContent=`${fmt(done)} من ${fmt(missing.length)}`;
- };
- document.body.classList.add('lock');$('loader').hidden=false;draw();
- const get=async it=>{
-  try{
-   const r=await fetch(it.url);if(!r.ok)throw new Error(r.status+' '+it.f);
-   const type=r.headers.get('content-type')||'image/jpeg',rd=r.body.getReader(),parts=[];let n=0;
-   for(;;){const{done:end,value}=await rd.read();if(end)break;parts.push(value);n+=value.length;got.set(it.f,Math.min(n,it.size));draw()}
-   const blob=new Blob(parts,{type});
-   if(cache)await cache.put(it.url,new Response(blob,{headers:{'Content-Type':type}})).catch(e=>console.warn('cache',e));
-   keep(it,blob);
-  }catch(e){console.warn('preload',e)} /* this map loads normally, and is tried again next visit */
-  got.set(it.f,it.size);done++;draw();
- };
- const queue=[...missing];
- await Promise.all([1,2,3].map(async()=>{while(queue.length)await get(queue.shift())}));
+let THUMBS={};
+/* a preview made from an older file is ignored until make-thumbs.py is run again */
+const thumbOf=m=>{const t=THUMBS[m.f];return t&&(!m.s||t.size===m.s)?{url:IMG_DIR+'thumbs/'+encodeURIComponent(t.thumb)+'?s='+t.size,w:t.w,h:t.h}:null};
+const fullUrl=m=>new URL(IMG_DIR+encodeURIComponent(m.f)+'?s='+m.s,location.href).href;
+const openCache=()=>('caches' in window?caches.open(CACHE).catch(()=>null):Promise.resolve(null)); /* needs https/localhost */
+const LOADS=new Map(); /* filename -> {promise,pct,on:Set} while downloading */
+function loadFull(m,onPct){
+ if(BLOBS.has(m.f))return Promise.resolve(BLOBS.get(m.f));
+ let job=LOADS.get(m.f);
+ if(!job){job={pct:0,on:new Set()};LOADS.set(m.f,job);
+  job.promise=download(m,p=>{job.pct=p;job.on.forEach(f=>f(p))}).then(b=>{const u=URL.createObjectURL(b);BLOBS.set(m.f,u);return u}).finally(()=>LOADS.delete(m.f))}
+ if(onPct){job.on.add(onPct);onPct(job.pct)}
+ return job.promise;
 }
-function hideLoader(){
- const l=$('loader');if(l.hidden)return;
- document.body.classList.remove('lock');l.classList.add('done');
- setTimeout(()=>{l.hidden=true},600);
+async function download(m,onPct){
+ const cache=await openCache(),url=fullUrl(m),hit=cache&&await cache.match(url).catch(()=>null);
+ if(hit)return hit.blob();
+ const r=await fetch(url);if(!r.ok)throw new Error(r.status+' '+m.f);
+ const type=r.headers.get('content-type')||'image/jpeg',total=m.s||+r.headers.get('content-length')||0,rd=r.body.getReader(),parts=[];let n=0;
+ for(;;){const{done,value}=await rd.read();if(done)break;parts.push(value);n+=value.length;if(total)onPct(Math.min(99,Math.floor(n/total*100)))}
+ const blob=new Blob(parts,{type});
+ if(cache)await cache.put(url,new Response(blob,{headers:{'Content-Type':type}})).catch(e=>console.warn('cache',e));
+ return blob;
+}
+/* Drops outdated copies; on large screens then saves the remaining maps quietly, one at a time.
+   Phones and tablets, and anyone using data saver, only download the maps they open. */
+async function prepareCache(list){
+ try{
+  const cache=await openCache();if(!cache)return;
+  const valid=new Set(list.map(fullUrl));
+  for(const k of await cache.keys())if(!valid.has(k.url))await cache.delete(k);
+  const net=navigator.connection||{};
+  if(drawer.matches||!matchMedia('(pointer:fine)').matches||net.saveData||/2g|3g/.test(net.effectiveType||''))return;
+  await new Promise(r=>setTimeout(r,4000));
+  for(const m of list)if(!LOADS.has(m.f)&&!await cache.match(fullUrl(m)))await download(m,()=>{});
+ }catch(e){console.warn('prepareCache',e)}
 }
 function loadFail(){
  $('results').innerHTML='<div class="empty"><p>تعذّر تحميل ملف <bdi dir="ltr">3MapsJson.json</bdi>. تأكد أنه في نفس مجلد الصفحة وافتح الصفحة عبر خادم محلي (مثل <bdi dir="ltr">python -m http.server</bdi>)، أو اختر الملف يدويًا.</p><p><button class="pill" id="pickJson" type="button">اختيار ملف JSON</button><input type="file" id="jsonFile" accept=".json,application/json" hidden></p></div>';
@@ -134,20 +129,24 @@ function runSearch(label,exact){
   const c=document.createElement('button');c.className='card';c.type='button';
     const chip=hits.length?`<span class="chip">${fmt(hits.length)} ${hits.length===1?'موضع':'مواضع'}</span>`:'';
     c.innerHTML=`<div class="pic"><div class="zoom"></div></div><div class="cap"><span class="fn">${esc(m.f)}</span>${chip}</div>`;
-  const z=c.querySelector('.zoom'),im=new Image();
+  const z=c.querySelector('.zoom'),im=new Image();let t=thumbOf(m);
+  if(t){im.width=t.w;im.height=t.h}
   im.alt=m.f;im.loading='lazy';im.decoding='async';
   im.onload=()=>{
-   const baseW=m.u==='percent'?100:im.naturalWidth,baseH=m.u==='percent'?100:im.naturalHeight;
+   im.onload=null;c.classList.add('ready');
+   /* pixel coordinates refer to the full image, not to the preview */
+   const baseW=m.u==='percent'?100:t?t.w:im.naturalWidth,baseH=m.u==='percent'?100:t?t.h:im.naturalHeight;
    const vectors=hits.filter(r=>r.shape==='polygon'||r.shape==='polyline');
    hits.filter(r=>r.shape==='rect').forEach(r=>{const d=document.createElement('div');d.className='hl';d.style.cssText=`left:${r.x/baseW*100}%;top:${r.y/baseH*100}%;width:${r.w/baseW*100}%;height:${r.h/baseH*100}%`;z.appendChild(d)});
    if(vectors.length){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 100 100');svg.setAttribute('preserveAspectRatio','none');svg.classList.add('hl-svg');vectors.forEach(r=>{const p=document.createElementNS(svg.namespaceURI,r.shape);p.classList.add(r.shape==='polygon'?'hl-poly':'hl-line');p.setAttribute('points',r.points.map(([x,y])=>`${x/baseW*100},${y/baseH*100}`).join(' '));svg.appendChild(p)});z.appendChild(svg)}
    c.querySelector('.pic').style.minHeight='0';
   };
-  im.src=src(m.f);z.appendChild(im);
+  im.onerror=()=>{if(t){t=null;im.removeAttribute('width');im.removeAttribute('height');im.src=fullUrl(m)}};
+  im.src=t?t.url:fullUrl(m);z.appendChild(im);
   c.onclick=()=>openViewer(m,hits);
   grid.appendChild(c);
  });
- box.scrollIntoView();$('main').scrollTop=0;
+ $('main').scrollTop=0;
 }
 
 /* ---- Viewer: zoom to region + highlight + per-map sidebar + all-places overlay ---- */
@@ -161,7 +160,7 @@ function center(r){
 const isVec=r=>r.shape==='polygon'||r.shape==='polyline';
 const toPx=(r,u,w,h)=>u==='percent'?{...r,x:r.x*w/100,y:r.y*h/100,w:r.w*w/100,h:r.h*h/100,points:r.points&&r.points.map(([x,y])=>[x*w/100,y*h/100])}:r;
 
-function apply(anim){stage.style.transition=anim?'transform .95s cubic-bezier(.2,.7,.2,1)':'none';stage.style.transform=`translate(${V.tx}px,${V.ty}px) scale(${V.s})`;stage.style.setProperty('--inv',1/V.s);labels.classList.toggle('anim',!!anim);placeLabels()}
+function apply(anim){if(raf){cancelAnimationFrame(raf);raf=0}stage.style.transition=anim?'transform .95s cubic-bezier(.2,.7,.2,1)':'none';stage.style.transform=`translate(${V.tx}px,${V.ty}px) scale(${V.s})`;stage.style.setProperty('--inv',1/V.s);labels.classList.toggle('anim',!!anim);placeLabels()}
 function placeLabels(){
  if(!V.showAll)return;
  const els=labels.children,w=vp.clientWidth,h=vp.clientHeight;
@@ -171,7 +170,9 @@ function placeLabels(){
 }
 function fit(anim){const w=vp.clientWidth,h=vp.clientHeight;V.fit=V.s=Math.min(w/V.nw,h/V.nh);V.tx=(w-V.nw*V.s)/2;V.ty=(h-V.nh*V.s)/2;apply(anim)}
 function focusOn(r,anim){const w=vp.clientWidth,h=vp.clientHeight;let s=Math.min(w/(r.w*3.5),h/(r.h*3.5));s=Math.min(Math.max(s,V.fit),8);V.s=s;V.tx=w/2-(r.x+r.w/2)*s;V.ty=h/2-(r.y+r.h/2)*s;apply(anim)}
-function zoomAt(cx,cy,f){const ns=Math.min(Math.max(V.s*f,V.fit*.7),16);V.tx=cx-(cx-V.tx)*ns/V.s;V.ty=cy-(cy-V.ty)*ns/V.s;V.s=ns;apply(false)}
+function zoomAt(cx,cy,f,anim){const ns=Math.min(Math.max(V.s*f,V.fit*.7),16);V.tx=cx-(cx-V.tx)*ns/V.s;V.ty=cy-(cy-V.ty)*ns/V.s;V.s=ns;anim?apply(true):draw()}
+/* pointer events can fire several times per frame; draw once */
+let raf=0;const draw=()=>{raf=raf||requestAnimationFrame(()=>{raf=0;apply(false)})};
 function mark(){[...stage.querySelectorAll('.hl,.hl-poly,.hl-line')].forEach(d=>d.classList.toggle('cur',Number(d.dataset.hitIndex)===V.i));$('ct').textContent=fmt(V.i+1)+' / '+fmt(V.hits.length)}
 
 /* search-result highlights (the current hits) */
@@ -251,52 +252,80 @@ function resetUI(){
  setMode(0);setVS(false);labels.innerHTML='';vq.value='';
  V.all=[];V.shapes=[];V.names=[];V.hits=[];
 }
+let openId=0; /* a map that finishes loading after the user moved on is ignored */
 function openViewer(m,hits){
  resetUI();
+ const id=++openId,here=()=>id===openId,load=$('load'),t=thumbOf(m);
  $('viewer').hidden=false;document.body.classList.add('lock');
  history.pushState({v:1},'');
- $('vname').textContent=m.f;$('load').hidden=false;$('load').textContent='جارٍ تحميل الخريطة…';stage.innerHTML='';
+ $('vname').textContent=m.f;stage.innerHTML='';V.nw=V.nh=0;
  V.i=0;$('nav').hidden=hits.length<2;
- const im=new Image();
- im.onload=()=>{
-  V.nw=im.naturalWidth;V.nh=im.naturalHeight;
-  V.all=m.r.map(r=>{const p=toPx(r,m.u,V.nw,V.nh),[cx,cy]=center(p);return{...p,cx,cy}});
+ load.hidden=false;load.classList.toggle('mini',!!t);load.textContent='جارٍ تحميل الخريطة…';
+ const setup=(im,w,h)=>{
+  V.nw=w;V.nh=h;
+  V.all=m.r.map(r=>{const p=toPx(r,m.u,w,h),[cx,cy]=center(p);return{...p,cx,cy}});
   V.hits=hits.map(h=>V.all[m.r.indexOf(h)]);
-  stage.style.width=V.nw+'px';stage.style.height=V.nh+'px';
+  stage.style.width=w+'px';stage.style.height=h+'px';
   stage.appendChild(im);
   buildAll();buildSide();renderHits();
-  $('load').hidden=true;fit(false);
+  fit(false);
   if(V.hits.length){
    mark();
-   setTimeout(()=>{if(!$('viewer').hidden)focusOn(V.hits[0],true)},450);
+   setTimeout(()=>{if(here()&&V.hits.length)focusOn(V.hits[V.i],true)},450);
   }
  };
- im.onerror=()=>{$('load').textContent='تعذّر تحميل الصورة. تأكد أن الملف موجود داخل المجلد oldmaps.'};
- im.src=src(m.f);
+ /* the preview opens at once and the sharp image replaces it when it is ready */
+ let low=null;
+ if(t){low=new Image();low.src=t.url;low.alt='';setup(low,t.w,t.h)}
+ (async()=>{
+  const im=new Image();im.alt=m.f;
+  im.src=await loadFull(m,p=>{if(here()&&p)load.textContent=`جارٍ تحميل الخريطة… ${fmt(p)}٪`});
+  await im.decode();
+  if(!here())return;
+  if(low)low.replaceWith(im);else setup(im,im.naturalWidth,im.naturalHeight);
+  load.hidden=true;
+ })().catch(e=>{console.warn(e);if(here())load.textContent=low?'تعذّر تحميل الصورة بدقتها الكاملة.':'تعذّر تحميل الصورة. تأكد أن الملف موجود داخل المجلد oldmaps.'});
 }
-function closeViewer(){$('viewer').hidden=true;document.body.classList.remove('lock');stage.innerHTML='';resetUI()}
+function closeViewer(){
+ openId++;$('viewer').hidden=true;document.body.classList.remove('lock');stage.innerHTML='';resetUI();
+ BLOBS.forEach(u=>URL.revokeObjectURL(u));BLOBS.clear(); /* frees the memory; the browser cache keeps the file */
+}
 const goBack=()=>{history.state&&history.state.v?history.back():closeViewer()};
-addEventListener('popstate',closeViewer);
+$('vback').onclick=goBack;
+addEventListener('popstate',()=>{if(!$('viewer').hidden)closeViewer()});
+if(history.state&&history.state.v)history.replaceState(null,''); /* page reloaded while a map was open */
 addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!$('viewer').hidden){if(!vside.classList.contains('closed'))setVS(false);else goBack()}
 });
-addEventListener('resize',()=>{if(!$('viewer').hidden&&V.nw)fit(false)});
+/* rotating the device or opening the keyboard keeps the zoom and the point in the middle */
+let vw=0,vh=0;
+new ResizeObserver(()=>{
+ const w=vp.clientWidth,h=vp.clientHeight,ow=vw,oh=vh;vw=w;vh=h;
+ if($('viewer').hidden||!V.nw||!w||!ow||(w===ow&&h===oh))return;
+ const whole=V.s<=V.fit*1.01;V.fit=Math.min(w/V.nw,h/V.nh);
+ if(whole)fit(false);else{V.tx+=(w-ow)/2;V.ty+=(h-oh)/2;apply(false)}
+}).observe(vp);
 const c=()=>[vp.clientWidth/2,vp.clientHeight/2];
-$('zi').onclick=()=>zoomAt(...c(),1.5);$('zo').onclick=()=>zoomAt(...c(),1/1.5);$('zf').onclick=()=>fit(true);
+$('zi').onclick=()=>zoomAt(...c(),1.5,true);$('zo').onclick=()=>zoomAt(...c(),1/1.5,true);$('zf').onclick=()=>fit(true);
 const step=d=>{V.i=(V.i+d+V.hits.length)%V.hits.length;mark();focusOn(V.hits[V.i],true)};
 $('nx').onclick=()=>step(1);$('pv').onclick=()=>step(-1);
 
 /* pan, wheel, pinch (+ tap on a label pins its hover state on touch screens) */
-const P=new Map();let last=0,down=null;
-vp.addEventListener('wheel',e=>{e.preventDefault();zoomAt(e.clientX,e.clientY,Math.exp(-e.deltaY*.0015))},{passive:false});
+const P=new Map();let last=0,down=null,tap=null;
+vp.addEventListener('wheel',e=>{e.preventDefault();zoomAt(e.clientX,e.clientY,Math.exp(-e.deltaY*(e.deltaMode===1?30:1)*.0015))},{passive:false});
 vp.addEventListener('pointerdown',e=>{vp.setPointerCapture(e.pointerId);P.set(e.pointerId,[e.clientX,e.clientY]);last=0;down=P.size===1?{t:e.target,x:e.clientX,y:e.clientY}:null});
 vp.addEventListener('pointermove',e=>{
  if(!P.has(e.pointerId))return;const o=P.get(e.pointerId);
- if(P.size===1){V.tx+=e.clientX-o[0];V.ty+=e.clientY-o[1];P.set(e.pointerId,[e.clientX,e.clientY]);apply(false)}
+ if(P.size===1){V.tx+=e.clientX-o[0];V.ty+=e.clientY-o[1];P.set(e.pointerId,[e.clientX,e.clientY]);draw()}
  else{P.set(e.pointerId,[e.clientX,e.clientY]);const [a,b]=[...P.values()];const d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(last)zoomAt((a[0]+b[0])/2,(a[1]+b[1])/2,d/last);last=d}
 });
 vp.addEventListener('pointerup',e=>{
  if(down&&e.pointerType!=='mouse'&&P.size===1&&Math.hypot(e.clientX-down.x,e.clientY-down.y)<8&&V.showAll){const l=down.t.closest&&down.t.closest('[data-i]');pin(l?+l.dataset.i:-1)}
+ /* double tap / double click zooms in on that point */
+ if(down&&P.size===1&&Math.hypot(e.clientX-down.x,e.clientY-down.y)<8){
+  if(tap&&e.timeStamp-tap.t<320&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)<30){zoomAt(e.clientX,e.clientY,2,true);tap=null}
+  else tap={t:e.timeStamp,x:e.clientX,y:e.clientY};
+ }
  down=null;
 });
 ['pointerup','pointercancel'].forEach(t=>vp.addEventListener(t,e=>{P.delete(e.pointerId);last=0}));

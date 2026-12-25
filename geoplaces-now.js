@@ -4,67 +4,12 @@
    Name labels always visible and styled for contrast.
    ================================================================ */
 (function(){
-  const BASE_RADIUS = 7;
-  const BASE_FONT_SIZE = 12;
-  const MIN_RENDERED_FONT = 4;
-
   function parseNowCoordinate(value){
     if (value == null) return null;
     const raw = String(value).trim();
     if (!raw || raw.toUpperCase() === '#N/A') return null;
     const num = parseFloat(raw);
     return Number.isFinite(num) ? num : null;
-  }
-
-  function getScale(options, resolution){
-    const resolver = options && options.getZoomResponsiveScale;
-    if (typeof resolver === 'function'){
-      return resolver(resolution);
-    }
-    return 1;
-  }
-
-  function getNowLabelPlacement(adjustRaw, scale){
-    const adjust = String(adjustRaw || '').trim().toLowerCase();
-    const offset = 16 * scale;
-
-    if (adjust === 'left'){
-      return {
-        offsetX: -offset,
-        offsetY: -(8 * scale),
-        textAlign: 'right'
-      };
-    }
-
-    if (adjust === 'right'){
-      return {
-        offsetX: offset,
-        offsetY: -(8 * scale),
-        textAlign: 'left'
-      };
-    }
-
-    if (adjust === 'down' || adjust === 'bottom'){
-      return {
-        offsetX: 0,
-        offsetY: (16 * scale) + BASE_RADIUS,
-        textAlign: 'center'
-      };
-    }
-
-    if (adjust === 'up' || adjust === 'top'){
-      return {
-        offsetX: 0,
-        offsetY: -(24 * scale) - BASE_RADIUS,
-        textAlign: 'center'
-      };
-    }
-
-    return {
-      offsetX: 0,
-      offsetY: (-16 * scale) - BASE_RADIUS,
-      textAlign: 'center'
-    };
   }
 
   window.initGeoPlacesNow = function initGeoPlacesNow(options){
@@ -100,15 +45,11 @@
       feature.setProperties({
         Name: name,
         Latitude: row.Latitude,
-        Longitude: row.LongitudeNOW,
         LongORG: row.LongORG,
         SubLayer: subLayerName,
-        Information: row.categoryNOW || 'GeoPlaces NOW point',
-        InformationHtml: typeof options.getInfoHtml === 'function' ? options.getInfoHtml(name) : '',
-        adjustNOW: row.adjustNOW,
+        Information: row.categoryNOW,
+        adjust: row.adjustNOW,
         Pincolor: pinColor,
-        PincolorNOW: pinColor,
-        anim_scale: 1,
         isGeoPlacesNowFeature: true
       });
 
@@ -119,36 +60,6 @@
 
       groupedFeatures[subLayerName].push(feature);
     });
-
-    function nowStyle(feature, resolution){
-        const animScale = feature.get('anim_scale') ?? 1;
-        const zoomScale = getScale(options, resolution);
-        const scale = animScale * zoomScale;
-        const labelPlacement = getNowLabelPlacement(feature.get('adjustNOW'), scale);
-        const pinColor = typeof normalizeColor === 'function'
-          ? normalizeColor(feature.get('PincolorNOW'), feature.get('Pincolor'))
-          : (feature.get('PincolorNOW') || feature.get('Pincolor') || '#06202B');
-
-        return new ol.style.Style({
-          image: new ol.style.Circle({
-            radius: BASE_RADIUS * scale,
-            fill: new ol.style.Fill({ color: pinColor }),
-            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 })
-          }),
-          text: new ol.style.Text({
-            text: feature.get('Name') || '',
-            font: `700 ${Math.max(MIN_RENDERED_FONT, Math.round(BASE_FONT_SIZE * scale))}px Amiri, serif`,
-            fill: new ol.style.Fill({ color: '#FFFFFF' }),
-            backgroundFill: new ol.style.Fill({ color: 'rgba(0, 0, 0, 0.64)' }),
-            backgroundStroke: new ol.style.Stroke({ color: 'rgba(255,255,255,0.18)', width: 1 }),
-            padding: [3, 6, 3, 6],
-            offsetX: labelPlacement.offsetX,
-            offsetY: labelPlacement.offsetY,
-            textAlign: labelPlacement.textAlign
-          }),
-          zIndex: scale
-        });
-    }
 
     const layer = new ol.layer.Group({
       visible: true,
@@ -163,11 +74,11 @@
     orderedSubLayers.forEach((subLayerName) => {
       const vectorLayer = new ol.layer.Vector({
         source: new ol.source.Vector({ features: groupedFeatures[subLayerName] }),
-        style: nowStyle,
+        style: options.style,
         visible: true,
         properties: {
           title: subLayerName,
-          isGeoPlacesNowSubLayer: true
+          isPlaceLayer: true
         }
       });
       subLayers.push(vectorLayer);
@@ -191,15 +102,21 @@
       if (!subLayers.length) return '#06202B';
       const features = subLayers[0].getSource().getFeatures();
       if (!features.length) return '#06202B';
-      return features[0].get('PincolorNOW') || features[0].get('Pincolor') || '#06202B';
+      return features[0].get('Pincolor') || '#06202B';
     }
 
     function getSubLayers(){
       return subLayers.slice();
     }
 
+    // Every NOW place, whatever sublayer it belongs to (used by the search).
+    function getFeatures(){
+      return orderedSubLayers.flatMap((name) => groupedFeatures[name]);
+    }
+
     return {
       layer,
+      getFeatures,
       setVisible,
       getVisible,
       getFirstColor,

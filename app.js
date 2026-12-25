@@ -1,7 +1,6 @@
 /* ================================================================
    CONFIGURATION
-   Centralised, easy-to-edit constants: card vocabulary, CSV path,
-   basemap URL, and a few style knobs. Change these, not the logic.
+   Centralised, easy-to-edit constants. Change these, not the logic.
    ================================================================ */
 
 // Supabase table holding the former RisalaCoordinates.csv data (publishable key, read-only via RLS).
@@ -9,81 +8,37 @@ const SUPABASE_URL = 'https://yrlpnxinqtugjzmrzidd.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_MvInXUZZezxug9fnbdp1MQ_7QrRGtok';
 const SUPABASE_TABLE = 'RisalaCoordinates';
 const GEOHAMISH_TABLE = 'GeoHamish';
+const FETCH_TIMEOUT_MS = 25000;
 
-// Display labels for the popup card — rename here to change vocabulary
-// anywhere in the UI without touching the rendering logic below.
+// Display labels for the popup card.
 const LABELS = {
-  header: {
-    name: 'Name',
-    sublayer: 'Category'
-  },
-  mini: {
-    Latitude: 'العرض حسب الرسالة الشريفة',
-    Longitude: 'Longitude',
-    LongORG: 'الطول حسب الرسالة الشريفة'
-  },
-  info: ''
+  Latitude: 'العرض حسب الرسالة الشريفة',
+  LongORG: 'الطول حسب الرسالة الشريفة',
+  noInfo: 'لا توجد معلومات إضافية.'
 };
 
 // Google Satellite (no labels) XYZ endpoint. "lyrs=s" = satellite only.
 const BASEMAP_URL = 'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}';
 
 // Marker / label style tuning.
-const BASE_RADIUS = 7;          // px, un-hovered pin radius
-const BASE_FONT_SIZE = 12;      // px, un-hovered label size
-const HOVER_SCALE = 1.45;       // scale multiplier applied on hover
-const ANIM_EASE = 0.22;         // 0-1, higher = snappier hover animation
+const BASE_RADIUS = 7;          // px, pin radius at scale 1
+const BASE_FONT_SIZE = 12;      // px, label size at scale 1
+const MIN_RADIUS = 4;           // px, pins never get smaller than this
+const MIN_FONT_SIZE = 9;        // px, labels never get smaller than this
+const HOVER_SCALE = 1.35;       // size of the hovered / selected place
+const HOVER_MIN_FONT = 16;      // px, a highlighted name is at least this large, even when zoomed out
+const PHONE_START_ZOOM = 4.2;
+const PULSE_MS = 1300;          // one ripple around the hovered pin
+const ANIM_MS = 65;             // hover animation time constant, lower = snappier
 const ZOOM_REF_MIN = 2;         // map zoom considered "fully zoomed out"
 const ZOOM_REF_MAX = 16;        // map zoom considered "fully zoomed in"
-const ZOOM_SCALE_MIN = 0.2;    // tiny symbols/labels at far zoom-out
-const ZOOM_SCALE_MAX = 3;     // enlarged symbols/labels when zoomed in
-const MIN_RENDERED_FONT = 4;    // keep text drawable at very small sizes
+const ZOOM_SCALE_MIN = 0.2;
+const ZOOM_SCALE_MAX = 3;
 
-// Label offset used by default when no adjust value is provided.
-const BASE_LABEL_OFFSET_Y = -16;
-
-function getLabelPlacement(adjustRaw, scale){
-  const adjust = String(adjustRaw || '').trim().toLowerCase();
-  const offset = 16 * scale;
-
-  if (adjust === 'left'){
-    return {
-      offsetX: -offset,
-      offsetY: -(8 * scale),
-      textAlign: 'right'
-    };
-  }
-
-  if (adjust === 'right'){
-    return {
-      offsetX: offset,
-      offsetY: -(8 * scale),
-      textAlign: 'left'
-    };
-  }
-
-  if (adjust === 'down' || adjust === 'bottom'){
-    return {
-      offsetX: 0,
-      offsetY: (16 * scale) + BASE_RADIUS,
-      textAlign: 'center'
-    };
-  }
-
-  if (adjust === 'up' || adjust === 'top'){
-    return {
-      offsetX: 0,
-      offsetY: -(24 * scale) - BASE_RADIUS,
-      textAlign: 'center'
-    };
-  }
-
-  return {
-    offsetX: 0,
-    offsetY: (BASE_LABEL_OFFSET_Y * scale) - BASE_RADIUS,
-    textAlign: 'center'
-  };
-}
+// Layouts, matching the media queries in map.css.
+const phoneLayout = window.matchMedia('(max-width: 700px)');
+// Too small to show the layers panel and a place card side by side.
+const compactLayout = window.matchMedia('(max-width: 1000px), (max-height: 500px)');
 
 // Ensure color values from CSV are valid CSS colors.
 function normalizeColor(primary, fallback){
@@ -137,9 +92,8 @@ function getReadableTextColor(color){
 /* ================================================================
    MAP INITIALISATION
    ================================================================ */
-
-// --- Basemap: Google Satellite, no labels ---------------------------------
 const satelliteLayer = new ol.layer.Tile({
+  preload: 3, // low-zoom tiles load first, so panning shows a blurry map instead of black
   source: new ol.source.XYZ({
     url: BASEMAP_URL,
     attributions: '© Google',
@@ -149,31 +103,27 @@ const satelliteLayer = new ol.layer.Tile({
 });
 satelliteLayer.setZIndex(0);
 
-// --- Map object -------------------------------------------------------------
 const map = new ol.Map({
   target: 'map',
-  layers: [satelliteLayer], // vector sublayers are added after CSV parsing
+  layers: [satelliteLayer], // vector sublayers are added once the data is loaded
   view: new ol.View({
-    center: ol.proj.fromLonLat([0, 20]), // temporary; refit after data loads
-    zoom: 3
+    center: ol.proj.fromLonLat([45, 28]), // temporary; refit after data loads
+    zoom: 3,
+    minZoom: 1,
+    maxZoom: 20,
+    enableRotation: false // two-finger zoom must not tilt the map
   }),
   controls: ol.control.defaults.defaults({
     zoom: false,
+    rotate: false,
     attributionOptions: { collapsible: true }
   })
 });
 
 function setSatelliteVisibility(visible){
   satelliteLayer.setVisible(visible);
-
-  const targetEl = map.getTargetElement();
-  if (targetEl){
-    targetEl.style.backgroundColor = visible ? '#0d1117' : '#ffffff';
-  }
-
-  if (graticuleController && typeof graticuleController.setLineColor === 'function'){
-    graticuleController.setLineColor(!visible);
-  }
+  map.getTargetElement().style.backgroundColor = visible ? '' : '#ffffff';
+  if (graticuleController) graticuleController.setLineColor(!visible);
 }
 
 function clamp(value, min, max){
@@ -181,93 +131,272 @@ function clamp(value, min, max){
 }
 
 function getZoomResponsiveScale(resolution){
-  const view = map.getView();
-  const zoom = (typeof resolution === 'number')
-    ? view.getZoomForResolution(resolution)
-    : view.getZoom();
-
+  const zoom = map.getView().getZoomForResolution(resolution);
   const safeZoom = Number.isFinite(zoom) ? zoom : ZOOM_REF_MIN;
-  const t = clamp(
-    (safeZoom - ZOOM_REF_MIN) / (ZOOM_REF_MAX - ZOOM_REF_MIN),
-    0,
-    1
-  );
-
+  const t = clamp((safeZoom - ZOOM_REF_MIN) / (ZOOM_REF_MAX - ZOOM_REF_MIN), 0, 1);
   return ZOOM_SCALE_MIN + ((ZOOM_SCALE_MAX - ZOOM_SCALE_MIN) * t);
 }
 
 /* ================================================================
-   HOVER ANIMATION ENGINE
-   Each feature carries an 'anim_scale' property (default 1). On
-   hover we ease it towards HOVER_SCALE; on hover-out we ease it
-   back to 1. The style function below reads this property so the
-   marker + label visually "grow" smoothly rather than snapping.
+   PLACE STYLES (pin + label)
+   Every name is always drawn. Labels that would cover each other are
+   moved to a free side of their pin (see getLabelLayout).
    ================================================================ */
-const animTargets = {}; // uid -> { feature, target }
-let rafId = null;
+const LABEL_THEMES = {
+  risala: { text: '#000000', halo: '#ffffff', box: 'rgba(255,255,255,0.6)', boxStrong: '#ffffff', border: 'rgba(0,0,0,0.12)', ring: '31,41,51' },
+  now:    { text: '#ffffff', halo: null, box: 'rgba(0,0,0,0.64)', boxStrong: '#0b2530', border: 'rgba(255,255,255,0.18)', ring: '255,255,255' }
+};
+const LABEL_PADDING = [2, 6, 1, 6];
+const themeOf = (feature) => (feature.get('isGeoPlacesNowFeature') ? 'now' : 'risala');
+const pinRadius = (scale) => Math.max(MIN_RADIUS, BASE_RADIUS * scale);
+// Small when zoomed far out, full size from about zoom 5 (scale 0.8), then growing with the map.
+const labelFont = (scale) => Math.round(Math.max(
+  clamp(MIN_FONT_SIZE + (scale - 0.6) / 0.2 * (BASE_FONT_SIZE - MIN_FONT_SIZE), MIN_FONT_SIZE, BASE_FONT_SIZE),
+  BASE_FONT_SIZE * scale
+));
 
-function setAnimTarget(feature, target){
-  const uid = ol.util.getUid(feature);
-  animTargets[uid] = { feature, target };
-  if (!rafId) rafId = requestAnimationFrame(stepAnimation);
-}
-
-function stepAnimation(){
-  let stillAnimating = false;
-  for (const uid in animTargets){
-    const { feature, target } = animTargets[uid];
-    const current = feature.get('anim_scale') ?? 1;
-    const diff = target - current;
-    if (Math.abs(diff) < 0.01){
-      feature.set('anim_scale', target);
-      delete animTargets[uid];
-    } else {
-      feature.set('anim_scale', current + diff * ANIM_EASE); // triggers re-render
-      stillAnimating = true;
-    }
-  }
-  rafId = stillAnimating ? requestAnimationFrame(stepAnimation) : null;
-}
-
-/* ================================================================
-   FEATURE STYLE FUNCTION
-   Pin colour comes from the CSV "Pincolor" column. Label text is
-   black on a semi-transparent white background so it stays legible
-   over the satellite imagery.
-   ================================================================ */
-function featureStyle(feature, resolution){
-  const animScale = feature.get('anim_scale') ?? 1;
-  const zoomScale = getZoomResponsiveScale(resolution);
-  const scale = animScale * zoomScale;
-  const pinColor = normalizeColor(feature.get('Pincolor'), feature.get('color'));
-  const name = feature.get('Name') || '';
-  const labelPlacement = getLabelPlacement(feature.get('adjust'), scale);
-
+function makePinStyle(color, radius){
   return new ol.style.Style({
     image: new ol.style.Circle({
-      radius: BASE_RADIUS * scale,
-      fill: new ol.style.Fill({ color: pinColor }),
+      radius,
+      fill: new ol.style.Fill({ color }),
       stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 })
     }),
-    text: new ol.style.Text({
-      text: name,
-      font: `700 ${Math.max(MIN_RENDERED_FONT, Math.round(BASE_FONT_SIZE * scale))}px Amiri, serif`,
-      fill: new ol.style.Fill({ color: '#000000' }),           // black text
-      stroke: new ol.style.Stroke({ color: '#ffffff', width: 3 }),
-      backgroundFill: new ol.style.Fill({ color: 'rgba(255,255,255,0.5)' }), // white 50% bg
-      padding: [3, 6, 3, 6],
-      offsetX: labelPlacement.offsetX,
-      offsetY: labelPlacement.offsetY,
-      textAlign: labelPlacement.textAlign
-    }),
-    zIndex: scale // larger/hovered feature draws above neighbours
+    zIndex: 1 // points stay above the labels of their layer
   });
 }
 
+const pinStyleCache = new Map();
+function getPinStyle(color, scale){
+  const radius = Math.round(pinRadius(scale) * 2) / 2;
+  const key = color + '|' + radius;
+  if (!pinStyleCache.has(key)) pinStyleCache.set(key, makePinStyle(color, radius));
+  return pinStyleCache.get(key);
+}
+
+// side = [x, y]: -1 / 0 / 1 for left / centre / right and above / middle / below the pin.
+function makeLabelStyle(name, themeName, scale, side, grow = 1){
+  const theme = LABEL_THEMES[themeName];
+  const gap = pinRadius(scale) + 6;
+  const [sx, sy] = side;
+  return new ol.style.Style({
+    text: new ol.style.Text({
+      text: name,
+      font: `700 ${labelFont(scale)}px Amiri, serif`,
+      scale: grow,
+      offsetX: sx * (sy ? gap / 2 : gap + 4),
+      offsetY: sy * gap,
+      textAlign: sx < 0 ? 'right' : sx > 0 ? 'left' : 'center',
+      textBaseline: sy < 0 ? 'bottom' : sy > 0 ? 'top' : 'middle',
+      fill: new ol.style.Fill({ color: theme.text }),
+      stroke: theme.halo ? new ol.style.Stroke({ color: theme.halo, width: 3 }) : undefined,
+      backgroundFill: new ol.style.Fill({ color: grow > 1 ? theme.boxStrong : theme.box }),
+      backgroundStroke: new ol.style.Stroke({ color: theme.border, width: 1 }),
+      padding: LABEL_PADDING
+    })
+  });
+}
+
+/* Chooses a side for every label at one zoom level. The side stored in the table (`adjust`) is
+   tried first; another side is used only when it covers fewer labels and pins. Hidden sublayers
+   count too, so names do not jump around when a layer is switched on or off. */
+const LABEL_SIDES = [[0, -1], [0, 1], [1, 0], [-1, 0], [1, -1], [-1, -1], [1, 1], [-1, 1]];
+const ADJUST_SIDES = { left: [-1, 0], right: [1, 0], down: [0, 1], bottom: [0, 1], up: [0, -1], top: [0, -1] };
+const labelLayouts = {}; // theme name -> { resolution, sides: Map(feature -> side), styles: Map }
+const measureCtx = document.createElement('canvas').getContext('2d');
+
+function overlapArea(a, b){
+  const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+  const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+function getLabelLayout(themeName, resolution){
+  const saved = labelLayouts[themeName];
+  if (saved && saved.resolution === resolution) return saved;
+
+  const scale = getZoomResponsiveScale(resolution);
+  const font = labelFont(scale);
+  const radius = pinRadius(scale);
+  const gap = radius + 6;
+  const h = font * 1.5 + 4;
+  measureCtx.font = `700 ${font}px Amiri, serif`;
+
+  const features = themeName === 'now' ? geoPlacesNowController.getFeatures() : risalaFeatures;
+  const items = features.map((feature) => {
+    const [cx, cy] = feature.getGeometry().getCoordinates();
+    const x = cx / resolution;
+    const y = -cy / resolution;
+    const w = measureCtx.measureText(feature.get('Name') || '').width + 14;
+    const first = ADJUST_SIDES[String(feature.get('adjust') || '').trim().toLowerCase()] || LABEL_SIDES[0];
+    const options = [first, ...LABEL_SIDES.filter((s) => s[0] !== first[0] || s[1] !== first[1])].map((side) => {
+      const [sx, sy] = side;
+      const ax = x + sx * (sy ? gap / 2 : gap + 4);
+      const left = sx < 0 ? ax - w : sx > 0 ? ax : ax - w / 2;
+      const top = sy < 0 ? y - gap - h : sy > 0 ? y + gap : y - h / 2;
+      return { side, box: [left, top, left + w, top + h] };
+    });
+    const r = radius + 2;
+    return { feature, options, pin: [x - r, y - r, x + r, y + r], chosen: options[0] };
+  });
+
+  // A few passes: each label picks its best side given where the others are now.
+  for (let pass = 0; pass < 4; pass++){
+    let moved = false;
+    items.forEach((item) => {
+      let best = null;
+      let bestCost = Infinity;
+      item.options.forEach((option, i) => {
+        let cost = i * font * 0.4;
+        for (const other of items){
+          if (other === item) continue;
+          cost += overlapArea(option.box, other.chosen.box) + overlapArea(option.box, other.pin) * 1.5;
+          if (cost >= bestCost) return;
+        }
+        best = option;
+        bestCost = cost;
+      });
+      if (best !== item.chosen){
+        item.chosen = best;
+        moved = true;
+      }
+    });
+    if (!moved) break;
+  }
+
+  const layout = { resolution, sides: new Map(items.map((i) => [i.feature, i.chosen.side])), styles: new Map() };
+  labelLayouts[themeName] = layout;
+  return layout;
+}
+
+// Style of the two point layers.
+function basePlaceStyle(feature, resolution){
+  const themeName = themeOf(feature);
+  const layout = getLabelLayout(themeName, resolution);
+  let styles = layout.styles.get(feature);
+  if (!styles){
+    const scale = getZoomResponsiveScale(resolution);
+    styles = [
+      getPinStyle(feature.get('Pincolor'), scale),
+      makeLabelStyle(feature.get('Name') || '', themeName, scale, layout.sides.get(feature))
+    ];
+    layout.styles.set(feature, styles);
+  }
+  return styles;
+}
+
+// The label sizes above are only right once the Amiri font has arrived.
+if (document.fonts){
+  document.fonts.load('700 12px Amiri', 'مكة').then(() => {
+    Object.keys(labelLayouts).forEach((key) => delete labelLayouts[key]);
+    map.getAllLayers().forEach((layer) => { if (layer.get('isPlaceLayer')) layer.changed(); });
+  }).catch(() => {});
+}
+
 /* ================================================================
-   CSV LOADING + PARSING (PapaParse)
-   Rows are grouped by "SubLayer" into one ol.layer.Vector per group,
-   all nested inside a parent ol.layer.Group named "RisalaCoordinates".
+   HIGHLIGHT LAYER
+   The hovered and the selected place are drawn again on top: pin and
+   name grow smoothly, and a ripple spreads from the hovered pin. The
+   normal drawing underneath stays untouched, so nothing else on the
+   map moves or flickers.
+   ================================================================ */
+const highlightSource = new ol.source.Vector();
+const highlightLayer = new ol.layer.Vector({
+  source: highlightSource,
+  updateWhileAnimating: true,
+  updateWhileInteracting: true,
+  properties: { isHighlightLayer: true },
+  style: highlightStyle
+});
+highlightLayer.setZIndex(50);
+map.addLayer(highlightLayer);
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const highlightMarks = new Map(); // place feature -> its enlarged copy
+let hoveredFeature = null;
+let hoverStart = 0;
+let selectedFeature = null;
+let highlightRaf = 0;
+let highlightTime = 0;
+
+// mark.t runs from 0 (normal size) to 1 (fully enlarged).
+function highlightStyle(mark, resolution){
+  const place = mark.get('place');
+  const themeName = themeOf(place);
+  const scale = getZoomResponsiveScale(resolution);
+  const t = mark.get('t');
+  const full = Math.max(HOVER_SCALE, HOVER_MIN_FONT / labelFont(scale));
+  const radius = pinRadius(scale) * (1 + (HOVER_SCALE - 1) * t);
+  const styles = [
+    makePinStyle(place.get('Pincolor'), radius),
+    makeLabelStyle(place.get('Name') || '', themeName, scale,
+      getLabelLayout(themeName, resolution).sides.get(place), 1 + (full - 1) * t + 0.001)
+  ];
+  if (place === hoveredFeature && !reducedMotion.matches){
+    const p = ((performance.now() - hoverStart) % PULSE_MS) / PULSE_MS;
+    styles.unshift(new ol.style.Style({
+      image: new ol.style.Circle({
+        radius: radius + 2 + 20 * (1 - (1 - p) * (1 - p)),
+        stroke: new ol.style.Stroke({ color: `rgba(${LABEL_THEMES[themeName].ring},${(0.9 * (1 - p)).toFixed(3)})`, width: 2.5 })
+      })
+    }));
+  }
+  return styles;
+}
+
+function syncHighlights(){
+  [hoveredFeature, selectedFeature].forEach((place) => {
+    if (!place || highlightMarks.has(place)) return;
+    const mark = new ol.Feature({ geometry: place.getGeometry(), place, t: 0 });
+    highlightMarks.set(place, mark);
+    highlightSource.addFeature(mark);
+  });
+  if (!highlightRaf){
+    highlightTime = performance.now();
+    highlightRaf = requestAnimationFrame(stepHighlights);
+  }
+}
+
+// Eased by elapsed time, not by frame count, so slow devices finish it just as fast.
+function stepHighlights(){
+  const now = performance.now();
+  const ease = 1 - Math.exp(-(now - highlightTime) / ANIM_MS);
+  highlightTime = now;
+  let moving = Boolean(hoveredFeature) && !reducedMotion.matches; // the ripple keeps running
+  highlightMarks.forEach((mark, place) => {
+    const target = (place === hoveredFeature || place === selectedFeature) ? 1 : 0;
+    const diff = target - mark.get('t');
+    if (Math.abs(diff) >= 0.01){
+      mark.set('t', mark.get('t') + diff * ease);
+      moving = true;
+    } else if (target === 0){
+      highlightSource.removeFeature(mark);
+      highlightMarks.delete(place);
+    } else {
+      mark.set('t', 1);
+    }
+  });
+  highlightLayer.changed();
+  highlightRaf = moving ? requestAnimationFrame(stepHighlights) : 0;
+}
+
+function setHovered(place){
+  if (place === hoveredFeature) return;
+  hoveredFeature = place;
+  hoverStart = performance.now();
+  syncHighlights();
+}
+
+function setSelected(place){
+  if (place === selectedFeature) return;
+  selectedFeature = place;
+  syncHighlights();
+}
+
+/* ================================================================
+   LAYERS AND CONTROLLERS
+   Rows are grouped by "SubLayer" into one vector layer per group, all
+   inside a parent group named "RisalaCoordinates".
    ================================================================ */
 const subLayerGroup = new ol.layer.Group({
   properties: { title: 'RisalaCoordinates' },
@@ -277,43 +406,38 @@ subLayerGroup.setVisible(false);
 subLayerGroup.setZIndex(10);
 map.addLayer(subLayerGroup);
 
-let boundariesController = null;
-let graticuleController = null;
 let geoPlacesNowController = null;
-let arabicLinesController = null;
-let measureController = null;
-const panelCollapseState = {
-  geoPlacesNow: false
-};
+const graticuleController = window.initMapGraticule ? window.initMapGraticule({ map }) : null;
+const arabicLinesController = window.initArabicLinesLayer ? window.initArabicLinesLayer({ map }) : null;
+const measureController = window.initMapMeasure ? window.initMapMeasure({ map }) : null;
 
-if (typeof window.initMapGraticule === 'function'){
-  graticuleController = window.initMapGraticule({ map });
-}
+const panelCollapseState = { geoPlacesNow: false };
+const risalaFeatures = [];
+let risalaModeActive = false;
+// What the user chose in the panel; restored when leaving the Risala mode.
+let satelliteWanted = true;
+let geoPlacesWanted = true;
 
-if (typeof window.initArabicLinesLayer === 'function'){
-  arabicLinesController = window.initArabicLinesLayer({ map });
-}
-
-setSatelliteVisibility(satelliteLayer.getVisible());
-
-if (typeof window.initMapMeasure === 'function'){
-  measureController = window.initMapMeasure({ map });
-}
-
-const sourceExtentFeatures = []; // used to fit the view once loaded
-let geoHamishInfo = new Map();
-
+/* ================================================================
+   DATA
+   ================================================================ */
 async function fetchSupabaseRows(table = SUPABASE_TABLE, order = 'Srno.asc'){
   const pageSize = 1000;
   const all = [];
   for (let from = 0; ; from += pageSize){
     const url = SUPABASE_URL + '/rest/v1/' + encodeURIComponent(table) +
-      '?select=*' + (order ? '&order=' + order : '') + '&limit=' + pageSize + '&offset=' + from;
-    const res = await fetch(url, { headers: { apikey: SUPABASE_KEY } });
-    if (!res.ok) throw new Error(`Supabase ${res.status}: ${await res.text()}`);
-    const page = await res.json();
-    all.push(...page);
-    if (page.length < pageSize) break;
+      '?select=*&order=' + order + '&limit=' + pageSize + '&offset=' + from;
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { headers: { apikey: SUPABASE_KEY }, signal: abort.signal });
+      if (!res.ok) throw new Error(`Supabase ${res.status}: ${await res.text()}`);
+      const page = await res.json();
+      all.push(...page);
+      if (page.length < pageSize) break;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   // Match the old CSV shape: every value a string, null -> ''.
   return all.map(r => {
@@ -325,28 +449,31 @@ async function fetchSupabaseRows(table = SUPABASE_TABLE, order = 'Srno.asc'){
 
 // GeoHamish: extra information keyed by place name (الموقع), holding HTML in المعلومات.
 // Names must match exactly; only surrounding/repeated whitespace is ignored.
+// It is about ten times larger than the coordinates, so the map does not wait for it.
+let geoHamishInfo = null; // null until loaded
+let geoHamishLoading = null;
+
 function normalizePlaceName(s){
   return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 }
 
-function findGeoHamishInfo(name){
-  return geoHamishInfo.get(normalizePlaceName(name)) || '';
-}
-
-async function fetchGeoHamishInfo(){
-  const map = new Map();
-  try{
-    const rows = await fetchSupabaseRows(GEOHAMISH_TABLE, '');
+function loadGeoHamishInfo(){
+  if (geoHamishInfo || geoHamishLoading) return;
+  geoHamishLoading = fetchSupabaseRows(GEOHAMISH_TABLE, 'Key.asc').then(rows => {
+    const info = new Map();
     rows.forEach(r => {
       const key = normalizePlaceName(r['الموقع']);
-      const html = r['المعلومات'];
+      const html = r['المعلومات'] || '';
       if (!key || !html.trim()) return;
-      map.set(key, map.has(key) ? map.get(key) + '<br><br>' + html : html);
+      info.set(key, info.has(key) ? info.get(key) + '<br><br>' + html : html);
     });
-  }catch(err){
-    console.warn('GeoHamish load error (popups fall back to default info):', err);
-  }
-  return map;
+    geoHamishInfo = info;
+  }).catch(err => {
+    console.warn('GeoHamish load error (retried when a place is opened):', err);
+  }).then(() => {
+    geoHamishLoading = null;
+    if (selectedFeature) renderPopupInfo(selectedFeature);
+  });
 }
 
 // Whitelist sanitizer: keeps rich-text formatting (bold, italic, highlight, sup/sub, colours,
@@ -482,64 +609,99 @@ function paragraphizeInfo(doc){
   return out.innerHTML;
 }
 
-// Loading bar: fills toward 90% while the data downloads, hits 100% when it's in, then the
-// overlay fades out. First visit of the day holds the scene for a short minimum so the
-// animation is seen; returning visitors only wait for the actual data.
+/* ================================================================
+   LOADING SCREEN + START
+   The bar fills toward 90% while the data downloads, then the overlay
+   fades out and is removed. The first visit of the day holds the scene
+   for a short minimum. Returning visitors get the coordinates saved by
+   the previous visit at once, while a fresh copy is checked behind.
+   ================================================================ */
+const ROWS_CACHE_KEY = 'geo.rows.v1';
 const LOADING_SEEN_KEY = 'geo.loadingSeen';
 const LOADING_FIRST_MIN_MS = 1500;
 const LOADING_RAMP_MS = 1800;
-let loadingSeenRecently = false;
-try {
-  loadingSeenRecently = Date.now() - Number(localStorage.getItem(LOADING_SEEN_KEY) || 0) < 24 * 3600 * 1000;
-  localStorage.setItem(LOADING_SEEN_KEY, String(Date.now()));
-} catch (e) {}
-const LOADING_MIN_MS = loadingSeenRecently ? 0 : LOADING_FIRST_MIN_MS;
+
+function readStorage(key){
+  try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+function writeStorage(key, value){
+  try { localStorage.setItem(key, value); } catch (e) {}
+}
+
+const loadingSeenRecently = Date.now() - Number(readStorage(LOADING_SEEN_KEY) || 0) < 24 * 3600 * 1000;
+writeStorage(LOADING_SEEN_KEY, String(Date.now()));
 const loadingStart = Date.now();
-const ldFill = document.getElementById('ld-fill');
-const ldPct = document.getElementById('ld-pct');
-let ldValue = 0;
+const loadingOverlay = document.getElementById('loading-overlay');
+
 function setLoadingProgress(v){
-  ldValue = Math.max(ldValue, Math.min(100, v));
-  if (ldFill) ldFill.style.width = ldValue + '%';
-  if (ldPct) ldPct.textContent = Math.round(ldValue) + '%';
+  document.getElementById('ld-fill').style.width = v + '%';
+  document.getElementById('ld-pct').textContent = Math.round(v) + '%';
 }
 const ldTimer = setInterval(() => {
   setLoadingProgress(Math.min(90, (Date.now() - loadingStart) / LOADING_RAMP_MS * 90));
 }, 100);
 
-Promise.all([fetchSupabaseRows(), fetchGeoHamishInfo()]).then(([rows, infoMap]) => {
-  geoHamishInfo = infoMap;
-  buildLayersFromRows(rows);
-  const wait = Math.max(0, LOADING_MIN_MS - (Date.now() - loadingStart));
+function hideLoading(){
+  const wait = loadingSeenRecently ? 0 : Math.max(0, LOADING_FIRST_MIN_MS - (Date.now() - loadingStart));
   setTimeout(() => {
     clearInterval(ldTimer);
     setLoadingProgress(100);
-    setTimeout(() => document.getElementById('loading-overlay').classList.add('hidden'), loadingSeenRecently ? 120 : 300);
+    setTimeout(() => {
+      loadingOverlay.classList.add('hidden');
+      setTimeout(() => loadingOverlay.remove(), 500); // its animations would keep running unseen
+    }, loadingSeenRecently ? 80 : 300);
   }, wait);
-}).catch(err => {
-  clearInterval(ldTimer);
-  console.error('Supabase load error:', err);
-  document.getElementById('loading-overlay').innerHTML =
-    `<div style="max-width:320px;text-align:center;">
-       Could not load table <b>${SUPABASE_TABLE}</b> from Supabase.<br>
-       Check that the SQL import was run and the read policy exists.
-     </div>`;
-});
+}
 
-function buildLayersFromRows(rows){
-  if (!geoPlacesNowController && typeof window.initGeoPlacesNow === 'function'){
-    geoPlacesNowController = window.initGeoPlacesNow({
-      map,
-      rows,
-      normalizeColor,
-      getInfoHtml: findGeoHamishInfo,
-      getZoomResponsiveScale
-    });
+function showLoadError(err){
+  clearInterval(ldTimer);
+  console.error('Load error:', err);
+  loadingOverlay.innerHTML =
+    '<div class="ld-error" role="alert">تعذّر تحميل بيانات الخريطة.<br>تحقق من الاتصال بالإنترنت ثم أعد المحاولة.<br>' +
+    '<button type="button">إعادة المحاولة</button></div>';
+  loadingOverlay.querySelector('button').addEventListener('click', () => location.reload());
+}
+
+function showUpdateToast(){
+  const toast = document.getElementById('toast');
+  toast.innerHTML = '<span>تتوفر بيانات أحدث للمواقع</span><button type="button">تحديث</button><button type="button" class="plain">لاحقًا</button>';
+  const [reload, later] = toast.querySelectorAll('button');
+  reload.addEventListener('click', () => location.reload());
+  later.addEventListener('click', () => { toast.hidden = true; });
+  toast.hidden = false;
+}
+
+function startMap(rows){
+  buildLayersFromRows(rows);
+  hideLoading();
+}
+
+function start(){
+  const saved = readStorage(ROWS_CACHE_KEY);
+  let shown = false;
+  if (saved){
+    try {
+      startMap(JSON.parse(saved));
+      shown = true;
+    } catch (err) {
+      console.warn('Saved rows ignored:', err);
+    }
   }
 
-  // Group raw CSV rows by their SubLayer value.
-  const groups = {};
-  const orderedSubLayerNames = [];
+  fetchSupabaseRows().then(rows => {
+    const text = JSON.stringify(rows);
+    if (rows.length) writeStorage(ROWS_CACHE_KEY, text);
+    if (!shown) startMap(rows);
+    else if (rows.length && text !== saved) showUpdateToast();
+  }).catch(err => {
+    if (shown) console.warn('Could not check for newer data:', err);
+    else showLoadError(err);
+  });
+  loadGeoHamishInfo();
+}
+
+function buildLayersFromRows(rows){
+  const groups = new Map();
   rows.forEach(row => {
     const lat = parseFloat(row.Latitude);
     const lon = parseFloat(row.Longitude);
@@ -547,130 +709,127 @@ function buildLayersFromRows(rows){
     if (Number.isNaN(lat) || Number.isNaN(lon)) return; // skip malformed rows
 
     const sub = (row.SubLayer && row.SubLayer.trim()) || 'Uncategorised';
-    if (!groups[sub]){
-      groups[sub] = [];
-      orderedSubLayerNames.push(sub);
-    }
-
+    // This layer is only shown in the Risala mode, so it uses the Risala longitude.
     const feature = new ol.Feature({
-      geometry: new ol.geom.Point(ol.proj.fromLonLat([lon, lat]))
-    });
-    feature.setProperties({
+      geometry: new ol.geom.Point(ol.proj.fromLonLat([Number.isNaN(risalaLon) ? lon : risalaLon, lat])),
       Name: row.Name,
       Latitude: row.Latitude,
-      Longitude: row.Longitude,
       LongORG: row.LongORG,
-      originalLatitude: lat,
-      originalLongitude: lon,
-      risalaLatitude: lat,
-      risalaLongitude: Number.isNaN(risalaLon) ? lon : risalaLon,
       SubLayer: sub,
       Information: row.Information,
-      InformationHtml: findGeoHamishInfo(row.Name),
       Pincolor: normalizeColor(row.Pincolor, row.color),
-      color: row.color,
-      adjust: row.adjust,
-      anim_scale: 1
+      adjust: row.adjust
     });
-    groups[sub].push(feature);
-    sourceExtentFeatures.push(feature);
+    if (!groups.has(sub)) groups.set(sub, []);
+    groups.get(sub).push(feature);
+    risalaFeatures.push(feature);
   });
 
-  // One vector layer per SubLayer, all parented under subLayerGroup.
   const pointLayers = [];
-  orderedSubLayerNames.forEach(subName => {
-    const vectorLayer = new ol.layer.Vector({
-      source: new ol.source.Vector({ features: groups[subName] }),
-      style: featureStyle,
-      properties: { title: subName, isSubLayer: true }
+  groups.forEach((features, title) => {
+    const layer = new ol.layer.Vector({
+      source: new ol.source.Vector({ features }),
+      style: basePlaceStyle,
+      properties: { title, isPlaceLayer: true }
     });
-    pointLayers.push(vectorLayer);
-    subLayerGroup.getLayers().push(vectorLayer);
+    pointLayers.push(layer);
+    subLayerGroup.getLayers().push(layer);
   });
 
-  if (typeof window.initAqaleemBoundaries === 'function'){
-    boundariesController = window.initAqaleemBoundaries({
+  if (window.initGeoPlacesNow){
+    geoPlacesNowController = window.initGeoPlacesNow({
       map,
-      subLayerGroup,
+      rows,
       normalizeColor,
-      pointLayers
+      style: basePlaceStyle
     });
   }
 
-  buildLayerPanel();
-  buildRisalaModePanel();
-  document.getElementById('map-search-input').disabled = false;
+  if (window.initAqaleemBoundaries){
+    window.initAqaleemBoundaries({ map, subLayerGroup, normalizeColor, pointLayers });
+  }
 
-  // Fit the view to all loaded points with extra breathing room.
-  if (sourceExtentFeatures.length){
-    const extent = ol.extent.boundingExtent(
-      sourceExtentFeatures.map(f => f.getGeometry().getCoordinates())
-    );
-    map.getView().fit(extent, { padding: [90, 90, 260, 90], maxZoom: 4, duration: 500 });
+  buildPanels();
+  mapSearchInput.disabled = false;
+  fitToPlaces(0);
+  // All places at once is unreadable on a phone: start closer, in the middle of them.
+  // The "show all" button still shows everything.
+  const view = map.getView();
+  if (phoneLayout.matches && view.getZoom() < PHONE_START_ZOOM){
+    const middle = (axis) => {
+      const values = getActiveFeatures().map(f => f.getGeometry().getCoordinates()[axis]).sort((a, b) => a - b);
+      return values[values.length >> 1];
+    };
+    view.setZoom(PHONE_START_ZOOM);
+    view.setCenter([middle(0), middle(1)]);
   }
 }
 
 /* ================================================================
-  LAYER CONTROL PANEL (tree of checkboxes)
-  GeoPlaces NOW (parent) -> individual SubLayers (children)
-  Google Satellite basemap gets its own top-level checkbox.
+   VIEW HELPERS
    ================================================================ */
-function buildLayerPanel(){
-  const tree = document.getElementById('layer-tree');
-  tree.innerHTML = '';
+function getActiveFeatures(){
+  return risalaModeActive ? risalaFeatures : (geoPlacesNowController ? geoPlacesNowController.getFeatures() : []);
+}
 
-  function ensureParentVisible(parentCheckbox, setParentVisible){
-    parentCheckbox.checked = true;
-    setParentVisible(true);
+// Screen area covered by the toolbar and the open place card: [top, right, bottom, left].
+function getCoveredArea(){
+  const mapBox = map.getTargetElement().getBoundingClientRect();
+  const bar = document.getElementById('top-toolbar').getBoundingClientRect();
+  const area = [bar.bottom - mapBox.top + 12, 0, 0, 0];
+  if (isPopupOpen()){
+    if (phoneLayout.matches) area[2] = popupPeekEl.offsetHeight;
+    else area[1] = popupEl.offsetWidth + 20;
   }
+  return area;
+}
 
-  if (geoPlacesNowController && geoPlacesNowController.layer){
-    const geoChildControllers = [];
-    const geoGroup = makeCollapsibleLayerGroup({
-      label: 'GeoPlaces NOW',
-      checked: geoPlacesNowController.getVisible(),
-      onToggle: (checked) => geoPlacesNowController.setVisible(checked),
-      swatchColor: normalizeColor(geoPlacesNowController.getFirstColor(), '#06202B'),
-      collapseKey: 'geoPlacesNow'
-    });
-    geoGroup.root.classList.add('geo-places-now-group');
+function fitToPlaces(duration = 500){
+  const features = getActiveFeatures();
+  if (!features.length) return;
+  const [w, h] = map.getSize() || [0, 0];
+  const area = getCoveredArea();
+  const side = Math.min(70, w * 0.08);
+  const extra = Math.min(60, h * 0.08);
+  map.getView().fit(
+    ol.extent.boundingExtent(features.map(f => f.getGeometry().getCoordinates())),
+    { padding: [area[0] + extra, area[1] + side, area[2] + extra, side], maxZoom: 5, duration }
+  );
+}
 
-    const geoSubLayers = geoPlacesNowController.getSubLayers();
-    geoSubLayers.forEach((layer) => {
-      const swatchColor = firstPinColor(layer) || '#06202B';
-      const row = makeLayerRow({
-        label: layer.get('title'),
-        checked: layer.getVisible(),
-        onToggle: (checked) => {
-          layer.setVisible(checked);
-          if (checked){
-            ensureParentVisible(geoGroup.parentCheckbox, (visible) => geoPlacesNowController.setVisible(visible));
-          }
-        },
-        rowClass: 'child',
-        swatchColor
-      });
-      const checkbox = row.querySelector('input');
-      geoChildControllers.push({
-        checkbox,
-        setVisible: (visible) => layer.setVisible(visible)
-      });
-      geoGroup.childrenContainer.appendChild(row);
-    });
+// Centers a place in the part of the map that is not covered by the toolbar or the card.
+function centerOnPlace(feature, zoom){
+  const view = map.getView();
+  const area = getCoveredArea();
+  const res = view.getResolutionForZoom(zoom);
+  const [x, y] = feature.getGeometry().getCoordinates();
+  view.animate({
+    center: [x + (area[1] - area[3]) / 2 * res, y + (area[0] - area[2]) / 2 * res],
+    zoom,
+    duration: 550
+  });
+}
 
-    geoGroup.parentCheckbox.addEventListener('change', (e) => {
-      const checked = e.target.checked;
-      geoChildControllers.forEach((child) => {
-        child.checkbox.checked = checked;
-        child.setVisible(checked);
-      });
-    });
+function zoomBy(delta){
+  const view = map.getView();
+  if (view.getAnimating()) view.cancelAnimations();
+  view.animate({ zoom: view.getConstrainedZoom(view.getZoom() + delta), duration: 220 });
+}
+document.getElementById('zoom-in-btn').addEventListener('click', () => zoomBy(1));
+document.getElementById('zoom-out-btn').addEventListener('click', () => zoomBy(-1));
+document.getElementById('zoom-home-btn').addEventListener('click', () => fitToPlaces());
 
-    tree.appendChild(geoGroup.root);
-  }
+/* ================================================================
+   LAYER PANELS
+   One panel per map mode; both are rebuilt from the real layer state.
+   ================================================================ */
+function buildPanels(){
+  buildLayerPanel();
+  buildRisalaModePanel();
+}
 
-  // --- Basemap row (last in panel list) ---
-  if (graticuleController && graticuleController.layer){
+function appendReferenceRows(tree){
+  if (graticuleController){
     tree.appendChild(makeLayerRow({
       label: 'خطوط الطول والعرض',
       checked: graticuleController.getVisible(),
@@ -679,8 +838,7 @@ function buildLayerPanel(){
       swatchColor: graticuleController.getSwatchColor()
     }));
   }
-
-  if (arabicLinesController && arabicLinesController.layer){
+  if (arabicLinesController){
     tree.appendChild(makeLayerRow({
       label: 'الخطوط',
       checked: arabicLinesController.getVisible(),
@@ -689,11 +847,53 @@ function buildLayerPanel(){
       swatchColor: arabicLinesController.getSwatchColor()
     }));
   }
+}
 
+function buildLayerPanel(){
+  const tree = document.getElementById('layer-tree');
+  tree.innerHTML = '';
+
+  if (geoPlacesNowController){
+    const setGroupVisible = (visible) => {
+      geoPlacesWanted = visible;
+      if (!risalaModeActive) geoPlacesNowController.setVisible(visible);
+    };
+    const children = geoPlacesNowController.getSubLayers();
+    const group = makeCollapsibleLayerGroup({
+      label: 'GeoPlaces NOW',
+      checked: geoPlacesWanted,
+      onToggle: (checked) => {
+        setGroupVisible(checked);
+        children.forEach((layer) => layer.setVisible(checked));
+        group.childrenContainer.querySelectorAll('input').forEach((box) => { box.checked = checked; });
+      },
+      swatchColor: normalizeColor(geoPlacesNowController.getFirstColor(), '#06202B'),
+      collapseKey: 'geoPlacesNow'
+    });
+    children.forEach((layer) => {
+      group.childrenContainer.appendChild(makeLayerRow({
+        label: layer.get('title'),
+        checked: layer.getVisible(),
+        onToggle: (checked) => {
+          layer.setVisible(checked);
+          if (checked){
+            group.parentCheckbox.checked = true;
+            setGroupVisible(true);
+          }
+        },
+        rowClass: 'child',
+        swatchColor: firstPinColor(layer) || '#06202B'
+      }));
+    });
+    tree.appendChild(group.root);
+  }
+
+  appendReferenceRows(tree);
   tree.appendChild(makeLayerRow({
     label: 'Google Satellite',
-    checked: satelliteLayer.getVisible(),
+    checked: satelliteWanted,
     onToggle: (checked) => {
+      satelliteWanted = checked;
       if (!risalaModeActive) setSatelliteVisibility(checked);
     },
     rowClass: 'parent'
@@ -702,12 +902,8 @@ function buildLayerPanel(){
 
 function buildRisalaModePanel(){
   const tree = document.getElementById('risala-mode-tree');
-  if (!tree) return;
   tree.innerHTML = '';
-
   subLayerGroup.getLayers().forEach((layer) => {
-    if (layer.get('isBoundaryLayer')) return;
-
     tree.appendChild(makeLayerRow({
       label: layer.get('title'),
       checked: layer.getVisible(),
@@ -716,480 +912,389 @@ function buildRisalaModePanel(){
       swatchColor: firstPinColor(layer) || '#8B7FD1'
     }));
   });
+  appendReferenceRows(tree);
 }
 
-function setRisalaPointCoordinates(useRisalaCoordinates, fitView = true){
-  const features = [];
+// One representative pin colour of a sublayer, for the panel swatch.
+function firstPinColor(layer){
+  const first = layer.getSource().getFeatures()[0];
+  return first ? first.get('Pincolor') : null;
+}
 
-  subLayerGroup.getLayers().forEach((layer) => {
-    if (layer.get('isBoundaryLayer') || !layer.getSource) return;
+function makeCollapsibleLayerGroup({ label, checked, onToggle, swatchColor, collapseKey }){
+  const root = document.createElement('div');
+  root.className = 'layer-group';
+  const parentRow = makeLayerRow({ label, checked, onToggle, rowClass: 'parent', swatchColor });
 
-    layer.getSource().getFeatures().forEach((feature) => {
-      const latitude = useRisalaCoordinates
-        ? feature.get('risalaLatitude')
-        : feature.get('originalLatitude');
-      const longitude = useRisalaCoordinates
-        ? feature.get('risalaLongitude')
-        : feature.get('originalLongitude');
+  const collapseBtn = document.createElement('button');
+  collapseBtn.type = 'button';
+  collapseBtn.className = 'group-collapse-btn';
+  collapseBtn.setAttribute('aria-label', `${label}: إظهار أو إخفاء القائمة`);
+  collapseBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+  const childrenContainer = document.createElement('div');
+  childrenContainer.className = 'layer-group-children';
 
-      feature.setGeometry(new ol.geom.Point(
-        ol.proj.fromLonLat([longitude, latitude])
-      ));
-      features.push(feature);
-    });
-  });
-
-  if (features.length && fitView){
-    const extent = ol.extent.boundingExtent(
-      features.map(feature => feature.getGeometry().getCoordinates())
-    );
-    map.getView().fit(extent, {
-      padding: [90, 90, 260, 90],
-      maxZoom: 4,
-      duration: 500
-    });
+  function setCollapsed(collapsed){
+    panelCollapseState[collapseKey] = collapsed;
+    root.classList.toggle('collapsed', collapsed);
+    collapseBtn.setAttribute('aria-expanded', String(!collapsed));
   }
+  collapseBtn.addEventListener('click', () => setCollapsed(!panelCollapseState[collapseKey]));
+  setCollapsed(Boolean(panelCollapseState[collapseKey]));
+
+  parentRow.appendChild(collapseBtn);
+  root.append(parentRow, childrenContainer);
+  return { root, parentCheckbox: parentRow.querySelector('input'), childrenContainer };
 }
 
+// Builds a single row. The checkbox sits inside its <label>, so the whole row is clickable.
+function makeLayerRow({ label, checked, onToggle, rowClass, swatchColor }){
+  const row = document.createElement('div');
+  row.className = `layer-row ${rowClass}`;
+  const labelEl = document.createElement('label');
+
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = checked;
+  checkbox.addEventListener('change', () => onToggle(checkbox.checked));
+  labelEl.appendChild(checkbox);
+
+  if (swatchColor){
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = swatchColor;
+    labelEl.appendChild(swatch);
+  }
+  const text = document.createElement('span');
+  text.className = 'label-text';
+  text.textContent = label;
+  labelEl.appendChild(text);
+
+  row.appendChild(labelEl);
+  return row;
+}
+
+const layersToggleBtn = document.getElementById('layers-toggle-btn');
+
+function setPanelOpen(open){
+  document.body.classList.toggle('panel-open', open);
+  layersToggleBtn.setAttribute('aria-expanded', String(open));
+  layersToggleBtn.querySelector('.toggle-text').textContent = open ? 'إخفاء الطبقات' : 'الطبقات';
+  if (open && compactLayout.matches) closePopup();
+}
+layersToggleBtn.addEventListener('click', () => setPanelOpen(!document.body.classList.contains('panel-open')));
+
+// On small screens the panel covers much of the map, so touching anything else closes it.
+document.addEventListener('pointerdown', (e) => {
+  if (!compactLayout.matches || !document.body.classList.contains('panel-open')) return;
+  if (e.target.closest('.side-panel, #layers-toggle-btn')) return;
+  setPanelOpen(false);
+});
+
+/* ================================================================
+   RISALA MODE (white background, places at the Risala coordinates)
+   ================================================================ */
 const risalaModeButton = document.getElementById('risala-mode-btn');
-let risalaModeActive = false;
 
 function setRisalaMode(active){
-  risalaModeActive = Boolean(active);
-  setSatelliteVisibility(!risalaModeActive);
-  if (geoPlacesNowController && typeof geoPlacesNowController.setVisible === 'function'){
-    geoPlacesNowController.setVisible(!risalaModeActive);
-  }
-  setRisalaPointCoordinates(risalaModeActive, false);
-  if (arabicLinesController && typeof arabicLinesController.setRisalaMode === 'function'){
-    arabicLinesController.setRisalaMode(risalaModeActive);
-    if (arabicLinesController.secondaryLayer){
-      arabicLinesController.secondaryLayer.setVisible(!risalaModeActive);
-    }
-  }
-  const satelliteCheckbox = document.getElementById('layer-cb-Google-Satellite');
-  if (satelliteCheckbox) satelliteCheckbox.checked = !risalaModeActive;
-  subLayerGroup.setVisible(risalaModeActive);
-  document.body.classList.toggle('risala-mode', risalaModeActive);
-  map.render();
-  risalaModeButton.classList.toggle('is-active', risalaModeActive);
-  risalaModeButton.setAttribute('aria-pressed', String(risalaModeActive));
-  risalaModeButton.querySelector('.btn-text').textContent = risalaModeActive
+  risalaModeActive = active;
+  closePopup();
+  closeSearchResults();
+  setHovered(null);
+
+  setSatelliteVisibility(!active && satelliteWanted);
+  if (geoPlacesNowController) geoPlacesNowController.setVisible(!active && geoPlacesWanted);
+  if (arabicLinesController) arabicLinesController.setRisalaMode(active);
+  subLayerGroup.setVisible(active);
+  document.body.classList.toggle('risala-mode', active);
+  buildPanels();
+
+  risalaModeButton.classList.toggle('is-active', active);
+  risalaModeButton.setAttribute('aria-pressed', String(active));
+  risalaModeButton.querySelector('.btn-text').textContent = active
     ? 'العودة إلى الخريطة'
     : 'المواقع حسب الرسالة الشريفة';
-  risalaModeButton.title = risalaModeActive
-    ? 'العودة إلى خلفية Google'
-    : 'عرض RisalaCoordinates بخلفية بيضاء';
-  closePopup();
-}
 
+  // The same place can be far away in the other mode: never leave the user on an empty map.
+  const extent = map.getView().calculateExtent(map.getSize());
+  if (!getActiveFeatures().some(f => ol.extent.containsCoordinate(extent, f.getGeometry().getCoordinates()))){
+    fitToPlaces();
+  }
+}
 risalaModeButton.addEventListener('click', () => setRisalaMode(!risalaModeActive));
 
 /* ================================================================
    MAP SEARCH
-   Search the feature names belonging to the active map mode, then
-   move to the selected point and reuse the existing popup card.
+   Searches the place names of the active map mode, then moves to the
+   selected place and opens its card.
    ================================================================ */
 const mapSearchEl = document.getElementById('map-search');
 const mapSearchInput = document.getElementById('map-search-input');
 const mapSearchClear = document.getElementById('map-search-clear');
 const mapSearchResults = document.getElementById('map-search-results');
 let mapSearchMatches = [];
+let mapSearchActive = 0;
 
-function getGeoPlacesSearchFeatures(){
-  const features = [];
-  const layerGroup = geoPlacesNowController && geoPlacesNowController.layer;
-  if (!layerGroup || typeof layerGroup.getLayers !== 'function') return features;
-
-  layerGroup.getLayers().forEach((layer) => {
-    if (!layer.getSource || !layer.getSource().getFeatures) return;
-    features.push(...layer.getSource().getFeatures());
-  });
-  return features;
-}
-
-function getSearchFeatures(){
-  return risalaModeActive ? sourceExtentFeatures : getGeoPlacesSearchFeatures();
-}
-
+// Ignores tashkeel, tatweel and the usual letter variants (أ/ا, ى/ي, ة/ه).
 function normalizeSearchText(value){
-  return String(value || '').trim().toLocaleLowerCase();
+  return String(value || '')
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[إأآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 function closeSearchResults(){
   mapSearchResults.classList.remove('open');
   mapSearchResults.innerHTML = '';
+  mapSearchInput.setAttribute('aria-expanded', 'false');
   mapSearchMatches = [];
 }
 
 function renderSearchResults(){
   const query = normalizeSearchText(mapSearchInput.value);
-  mapSearchEl.classList.toggle('has-value', Boolean(query));
-
+  mapSearchEl.classList.toggle('has-value', Boolean(mapSearchInput.value));
   if (!query){
     closeSearchResults();
     return;
   }
 
-  const matches = getSearchFeatures()
-    .filter((feature) => normalizeSearchText(feature.get('Name')).includes(query))
-    .slice(0, 10);
-
-  mapSearchMatches = matches;
+  // Names that start with the query come first.
+  mapSearchMatches = getActiveFeatures()
+    .map((feature) => ({ feature, at: normalizeSearchText(feature.get('Name')).indexOf(query) }))
+    .filter((m) => m.at >= 0)
+    .sort((a, b) => (a.at > 0) - (b.at > 0))
+    .slice(0, 10)
+    .map((m) => m.feature);
   mapSearchResults.innerHTML = '';
 
-  if (!matches.length){
+  if (!mapSearchMatches.length){
     const empty = document.createElement('div');
     empty.className = 'map-search-empty';
     empty.textContent = 'لا توجد نتائج مشابهة';
     mapSearchResults.appendChild(empty);
-  } else {
-    matches.forEach((feature, index) => {
-      const option = document.createElement('button');
-      option.type = 'button';
-      option.className = 'map-search-option';
-      option.setAttribute('role', 'option');
-      option.dataset.index = String(index);
-      option.textContent = feature.get('Name') || '—';
-      mapSearchResults.appendChild(option);
-    });
   }
-
+  mapSearchMatches.forEach((feature, index) => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.tabIndex = -1;
+    option.className = 'map-search-option';
+    option.setAttribute('role', 'option');
+    option.dataset.index = String(index);
+    option.textContent = feature.get('Name') || '—';
+    const small = document.createElement('small');
+    small.textContent = feature.get('SubLayer') || '';
+    option.appendChild(small);
+    mapSearchResults.appendChild(option);
+  });
+  setActiveOption(0);
   mapSearchResults.classList.add('open');
+  mapSearchInput.setAttribute('aria-expanded', 'true');
+}
+
+function setActiveOption(index){
+  mapSearchActive = index;
+  mapSearchResults.querySelectorAll('.map-search-option').forEach((option, i) => {
+    option.classList.toggle('active', i === index);
+    option.setAttribute('aria-selected', String(i === index));
+    if (i === index) option.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+// A search result may belong to a layer that was switched off in the panel.
+function ensurePlaceVisible(feature){
+  const layers = risalaModeActive ? subLayerGroup.getLayers().getArray() : geoPlacesNowController.getSubLayers();
+  const layer = layers.find((l) => l.getSource().hasFeature(feature));
+  if (layer) layer.setVisible(true);
+  if (!risalaModeActive){
+    geoPlacesWanted = true;
+    geoPlacesNowController.setVisible(true);
+  }
+  buildPanels();
 }
 
 function selectSearchFeature(feature){
-  if (!feature || !feature.getGeometry()) return;
-
-  const coordinates = feature.getGeometry().getCoordinates();
-  const currentZoom = map.getView().getZoom() || 0;
-  map.getView().animate({
-    center: coordinates,
-    zoom: Math.max(currentZoom, 7),
-    duration: 550
-  });
-
   mapSearchInput.value = feature.get('Name') || '';
   mapSearchEl.classList.add('has-value');
   closeSearchResults();
+  mapSearchInput.blur(); // hides the on-screen keyboard
+  ensurePlaceVisible(feature);
   openPopup(feature);
+  centerOnPlace(feature, Math.max(map.getView().getZoom() || 0, 7));
 }
 
 mapSearchInput.addEventListener('input', renderSearchResults);
-mapSearchInput.addEventListener('focus', () => {
-  if (mapSearchInput.value.trim()) renderSearchResults();
-});
+mapSearchInput.addEventListener('focus', renderSearchResults);
 mapSearchInput.addEventListener('keydown', (event) => {
   if (event.key === 'Escape'){
+    event.stopPropagation();
     closeSearchResults();
     mapSearchInput.blur();
-  }
-  if (event.key === 'Enter' && mapSearchMatches.length){
+  } else if (mapSearchMatches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')){
     event.preventDefault();
-    selectSearchFeature(mapSearchMatches[0]);
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    setActiveOption((mapSearchActive + step + mapSearchMatches.length) % mapSearchMatches.length);
+  } else if (event.key === 'Enter' && mapSearchMatches.length){
+    event.preventDefault();
+    selectSearchFeature(mapSearchMatches[mapSearchActive]);
   }
 });
-
 mapSearchResults.addEventListener('click', (event) => {
   const option = event.target.closest('.map-search-option');
-  if (!option) return;
-  selectSearchFeature(mapSearchMatches[Number(option.dataset.index)]);
+  if (option) selectSearchFeature(mapSearchMatches[Number(option.dataset.index)]);
 });
-
 mapSearchClear.addEventListener('click', () => {
   mapSearchInput.value = '';
+  renderSearchResults();
   mapSearchInput.focus();
-  closeSearchResults();
-  mapSearchEl.classList.remove('has-value');
 });
-
 document.addEventListener('pointerdown', (event) => {
   if (!mapSearchEl.contains(event.target)) closeSearchResults();
 });
 
-// Pull one representative Pincolor from a sublayer, for the panel swatch.
-function firstPinColor(layer){
-  if (!layer || !layer.getSource) return null;
-  const feats = layer.getSource().getFeatures();
-  return feats.length ? normalizeColor(feats[0].get('Pincolor'), feats[0].get('color')) : null;
-}
-
-function makeCollapsibleLayerGroup({ label, checked, onToggle, swatchColor, collapseKey }){
-  const root = document.createElement('div');
-  root.className = 'layer-group';
-
-  const parentRow = makeLayerRow({
-    label,
-    checked,
-    onToggle,
-    rowClass: 'parent',
-    swatchColor
-  });
-  parentRow.classList.add('has-children');
-
-  const collapseBtn = document.createElement('button');
-  collapseBtn.type = 'button';
-  collapseBtn.className = 'group-collapse-btn';
-  collapseBtn.setAttribute('aria-label', `Toggle ${label} sublayers`);
-
-  const childrenContainer = document.createElement('div');
-  childrenContainer.className = 'layer-group-children';
-
-  const isCollapsed = Boolean(panelCollapseState[collapseKey]);
-  root.classList.toggle('collapsed', isCollapsed);
-
-  function syncCollapseVisual(){
-    const collapsed = root.classList.contains('collapsed');
-    collapseBtn.setAttribute('aria-expanded', String(!collapsed));
-    collapseBtn.textContent = collapsed ? '▸' : '▾';
-  }
-
-  collapseBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    root.classList.toggle('collapsed');
-    panelCollapseState[collapseKey] = root.classList.contains('collapsed');
-    syncCollapseVisual();
-  });
-
-  syncCollapseVisual();
-
-  parentRow.appendChild(collapseBtn);
-  root.appendChild(parentRow);
-  root.appendChild(childrenContainer);
-
-  return {
-    root,
-    parentRow,
-    parentCheckbox: parentRow.querySelector('input'),
-    childrenContainer
-  };
-}
-
-// Builds a single checkbox row element for the layer panel.
-function makeLayerRow({ label, checked, onToggle, rowClass, swatchColor }){
-  const row = document.createElement('div');
-  row.className = `layer-row ${rowClass}`;
-
-  const checkbox = document.createElement('input');
-  checkbox.type = 'checkbox';
-  checkbox.checked = checked;
-  const safeLabel = String(label)
-    .replace(/\s+/g, '-')
-    .replace(/[^\w\u0600-\u06FF-]/g, '');
-  checkbox.id = `layer-cb-${safeLabel}`;
-  checkbox.addEventListener('change', (e) => onToggle(e.target.checked));
-
-  const labelEl = document.createElement('label');
-  labelEl.textContent = label;
-
-  row.appendChild(checkbox);
-  if (swatchColor){
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.style.background = swatchColor;
-    row.appendChild(swatch);
-  }
-  row.appendChild(labelEl);
-  return row;
-}
-
 /* ================================================================
-   HOVER INTERACTION
-   Cursor -> pointer, and the hovered pin/label scales up smoothly
-   via the animation engine defined above.
+   MAP POINTER INTERACTION
    ================================================================ */
-let hoveredFeature = null;
 const mapTargetEl = map.getTargetElement();
+const isMeasuring = () => Boolean(measureController && measureController.isActive());
+
+function placeAtPixel(pixel, hitTolerance){
+  return map.forEachFeatureAtPixel(pixel, (feature) => {
+    // The enlarged copy counts as its place, so the hover holds while the name grows.
+    const place = feature.get('place');
+    if (!place) return feature;
+    return place === hoveredFeature || place === selectedFeature ? place : null;
+  }, {
+    hitTolerance,
+    layerFilter: (layer) => layer.get('isPlaceLayer') === true || layer.get('isHighlightLayer') === true
+  }) || null;
+}
 
 map.on('pointermove', (evt) => {
-  if (evt.dragging) return;
-
-  const hit = map.forEachFeatureAtPixel(
-    evt.pixel,
-    (feature, layer) => {
-      if (!feature) return null;
-      if (feature.get('isBoundaryZone')) return null;
-      if (feature.get('isGuideLine')) return null;
-      if (layer && layer.get && layer.get('isGraticuleLayer')) return null;
-      return feature;
-    },
-    { hitTolerance: 4 }
-  );
-
-  if (hit !== hoveredFeature){
-    if (hoveredFeature) setAnimTarget(hoveredFeature, 1);      // reset old
-    if (hit) setAnimTarget(hit, HOVER_SCALE);                  // grow new
-    hoveredFeature = hit || null;
-  }
-
-  mapTargetEl.classList.toggle('feature-hover', !!hit);
+  if (evt.dragging || evt.originalEvent.pointerType === 'touch') return;
+  const hit = isMeasuring() ? null : placeAtPixel(evt.pixel, 4);
+  setHovered(hit);
+  mapTargetEl.classList.toggle('feature-hover', Boolean(hit));
 });
+map.getViewport().addEventListener('pointerleave', () => setHovered(null));
 
-/* ================================================================
-   CLICK INTERACTION -> BOTTOM DIALOGUE BOX
-   ================================================================ */
-const popupEl = document.getElementById('feature-popup');
-
-map.on('singleclick', (evt) => {
-  if (measureController && measureController.isActive && measureController.isActive()){
+// 'click' rather than 'singleclick': no 250 ms wait before the card opens.
+map.on('click', (evt) => {
+  if (isMeasuring()) return;
+  const touch = evt.originalEvent.pointerType === 'touch';
+  const feature = placeAtPixel(evt.pixel, touch ? 12 : 4);
+  if (!feature){
     closePopup();
     return;
   }
-
-  const feature = map.forEachFeatureAtPixel(
-    evt.pixel,
-    (feature, layer) => {
-      if (!feature) return null;
-      if (feature.get('isBoundaryZone')) return null;
-      if (feature.get('isGuideLine')) return null;
-      if (layer && layer.get && layer.get('isGraticuleLayer')) return null;
-      return feature;
-    },
-    { hitTolerance: 4 }
-  );
-  if (feature){
-    openPopup(feature);
+  openPopup(feature);
+  // Move the map only when the card would hide the place.
+  const [w, h] = map.getSize();
+  const area = getCoveredArea();
+  if ((area[1] && evt.pixel[0] > w - area[1] - 90) || evt.pixel[1] > h - area[2] - 20){
+    centerOnPlace(feature, map.getView().getZoom());
   }
 });
 
-function openPopup(feature){
-  const layerColor = normalizeColor(feature.get('Pincolor'), feature.get('color'));
-  const sublayerCard = document.getElementById('popup-sublayer-card');
-
-  document.getElementById('popup-name').textContent = feature.get('Name') || '—';
-  document.getElementById('popup-sublayer').textContent = feature.get('SubLayer') || '—';
-  sublayerCard.style.backgroundColor = layerColor;
-  sublayerCard.style.color = getReadableTextColor(layerColor);
-
-  document.getElementById('popup-lat-label').textContent = LABELS.mini.Latitude;
-  document.getElementById('popup-longorg-label').textContent = LABELS.mini.LongORG;
-  document.getElementById('popup-lat').textContent = feature.get('Latitude') ?? '—';
-  document.getElementById('popup-longorg').textContent = feature.get('LongORG') ?? '—';
-
-  document.getElementById('popup-info-label').textContent = LABELS.info;
-  const infoEl = document.getElementById('popup-info');
-  const infoHtml = feature.get('InformationHtml');
-  if (infoHtml){
-    infoEl.innerHTML = sanitizeInfoHtml(infoHtml);
-  }else{
-    infoEl.textContent = feature.get('Information') || 'No further information available.';
-  }
-
-  // Tie the header's accent stripe to this feature's own pin colour.
-  const header = document.querySelector('.popup-header');
-  header.style.borderLeftColor = layerColor;
-
-  popupEl.classList.remove('expanded');
-  popupEl.classList.add('open');
-}
-
-function closePopup(){
-  popupEl.classList.remove('open');
-  popupEl.classList.remove('expanded');
-}
-
-document.getElementById('popup-close-btn').addEventListener('click', (e) => {
-  e.stopPropagation();
+document.getElementById('measure-toggle-btn').addEventListener('click', () => {
   closePopup();
-});
-
-document.querySelector('.popup-shell').addEventListener('click', () => {
-  if (isMobileViewport() && !popupEl.classList.contains('expanded')){
-    popupEl.classList.add('expanded');
-  }
-});
-
-// Prevent clicks inside the popup card from bubbling to the map
-// (so interacting with the card never pans/zooms the map underneath).
-popupEl.addEventListener('click', (e) => e.stopPropagation());
-popupEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-
-document.addEventListener('pointerdown', (e) => {
-  if (!popupEl.classList.contains('open')) return;
-  if (popupEl.contains(e.target)) return;
-  closePopup();
-});
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closePopup();
+  setHovered(null);
 });
 
 /* ================================================================
-   LAYERS PANEL TOGGLE
-   Desktop: text button toggles show/hide.
-   Mobile: 3-line button opens/closes layers panel.
+   PLACE CARD
    ================================================================ */
-const MOBILE_BREAKPOINT = 768;
-const layersToggleBtn = document.getElementById('layers-toggle-btn');
-const layersToggleText = layersToggleBtn.querySelector('.toggle-text');
-const layerPanelEl = document.getElementById('layer-panel');
+const popupEl = document.getElementById('feature-popup');
+const popupPeekEl = document.getElementById('popup-peek');
+const popupInfoEl = document.getElementById('popup-info');
 
-function isMobileViewport(){
-  return window.matchMedia(
-    `(max-width: ${MOBILE_BREAKPOINT}px), (max-height: 600px) and (max-width: 1024px)`
-  ).matches;
+function isPopupOpen(){
+  return popupEl.classList.contains('open');
 }
 
-function isLayersPanelOpen(){
-  return isMobileViewport()
-    ? document.body.classList.contains(risalaModeActive
-      ? 'layers-risala-mobile-open'
-      : 'layers-mobile-open')
-    : !document.body.classList.contains('layers-hidden');
+function renderPopupInfo(feature){
+  const html = geoHamishInfo && geoHamishInfo.get(normalizePlaceName(feature.get('Name')));
+  if (html) popupInfoEl.innerHTML = sanitizeInfoHtml(html);
+  else if (geoHamishLoading) popupInfoEl.textContent = 'جارٍ تحميل المعلومات…';
+  else popupInfoEl.textContent = feature.get('Information') || LABELS.noInfo;
+  popupInfoEl.scrollTop = 0;
 }
 
-function setLayersPanelOpen(open){
-  if (isMobileViewport()){
-    document.body.classList.toggle('layers-mobile-open', !risalaModeActive && open);
-    document.body.classList.toggle('layers-risala-mobile-open', risalaModeActive && open);
-  } else {
-    document.body.classList.toggle('layers-hidden', !open);
-  }
+function openPopup(feature){
+  const color = feature.get('Pincolor');
+  popupEl.style.setProperty('--pin', color);
+  popupEl.style.setProperty('--pin-text', getReadableTextColor(color));
+  document.getElementById('popup-name').textContent = feature.get('Name') || '—';
+  document.getElementById('popup-sublayer').textContent = feature.get('SubLayer') || '—';
+  document.getElementById('popup-lat').textContent = feature.get('Latitude') || '—';
+  document.getElementById('popup-longorg').textContent = feature.get('LongORG') || '—';
+
+  loadGeoHamishInfo(); // no-op when loaded; retries after a failure
+  renderPopupInfo(feature);
+  setSelected(feature);
+  if (compactLayout.matches) setPanelOpen(false);
+
+  setSheetExpanded(false);
+  popupEl.classList.add('open');
+  document.body.classList.add('popup-open');
 }
 
-function syncLayersPanelState(){
-  const isOpen = isLayersPanelOpen();
-
-  layersToggleBtn.setAttribute('aria-expanded', String(isOpen));
-  layersToggleBtn.title = isOpen ? 'إخفاء الطبقات' : 'إظهار الطبقات';
-  layersToggleText.textContent = isOpen ? 'إخفاء الطبقات' : 'إظهار الطبقات';
+function closePopup(){
+  if (!isPopupOpen()) return;
+  popupEl.classList.remove('open', 'expanded');
+  document.body.classList.remove('popup-open');
+  setSelected(null);
 }
 
-layersToggleBtn.addEventListener('click', () => {
-  setLayersPanelOpen(!isLayersPanelOpen());
-  syncLayersPanelState();
+function setSheetExpanded(expanded){
+  popupEl.classList.toggle('expanded', expanded);
+}
+
+// The collapsed sheet shows exactly the header block, whatever the length of the name.
+new ResizeObserver(() => {
+  popupEl.style.setProperty('--peek', popupPeekEl.offsetHeight + 'px');
+}).observe(popupPeekEl);
+
+document.getElementById('popup-lat-label').textContent = LABELS.Latitude;
+document.getElementById('popup-longorg-label').textContent = LABELS.LongORG;
+document.getElementById('popup-close-btn').addEventListener('click', closePopup);
+
+// Phones: tap or drag the header to open / collapse / dismiss the sheet.
+let sheetDrag = null;
+popupPeekEl.addEventListener('pointerdown', (e) => {
+  if (!phoneLayout.matches || !e.isPrimary || e.target.closest('button')) return;
+  const hidden = popupEl.offsetHeight - popupPeekEl.offsetHeight;
+  sheetDrag = { y: e.clientY, dy: 0, base: popupEl.classList.contains('expanded') ? 0 : hidden };
+  popupPeekEl.setPointerCapture(e.pointerId);
+});
+popupPeekEl.addEventListener('pointermove', (e) => {
+  if (!sheetDrag || !e.isPrimary) return;
+  sheetDrag.dy = e.clientY - sheetDrag.y;
+  if (Math.abs(sheetDrag.dy) < 6) return;
+  popupEl.classList.add('dragging');
+  popupEl.style.transform = `translateY(${Math.max(0, sheetDrag.base + sheetDrag.dy)}px)`;
+});
+function endSheetDrag(cancelled){
+  if (!sheetDrag) return;
+  const { dy } = sheetDrag;
+  const expanded = popupEl.classList.contains('expanded');
+  sheetDrag = null;
+  popupEl.classList.remove('dragging');
+  popupEl.style.transform = '';
+  if (cancelled) return;
+  if (Math.abs(dy) < 6) setSheetExpanded(!expanded);
+  else if (dy < -40) setSheetExpanded(true);
+  else if (dy > 40 && expanded) setSheetExpanded(false);
+  else if (dy > 40) closePopup();
+}
+popupPeekEl.addEventListener('pointerup', () => endSheetDrag(false));
+popupPeekEl.addEventListener('pointercancel', () => endSheetDrag(true));
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (isPopupOpen()) closePopup();
+  else setPanelOpen(false);
 });
 
-document.addEventListener('pointerdown', (e) => {
-  if (!isLayersPanelOpen()) return;
-  const activePanelEl = risalaModeActive
-    ? document.getElementById('risala-mode-panel')
-    : layerPanelEl;
-  if (activePanelEl.contains(e.target) || layersToggleBtn.contains(e.target)) return;
-
-  setLayersPanelOpen(false);
-  syncLayersPanelState();
-});
-
-window.addEventListener('resize', () => {
-  if (isMobileViewport()){
-    document.body.classList.remove('layers-hidden');
-  } else {
-    document.body.classList.remove('layers-mobile-open');
-    document.body.classList.remove('layers-risala-mobile-open');
-  }
-  syncLayersPanelState();
-});
-
-// Start with layers panel hidden; user opens it with the toggle button.
-if (isMobileViewport()){
-  document.body.classList.remove('layers-mobile-open');
-  document.body.classList.remove('layers-risala-mobile-open');
-} else {
-  document.body.classList.add('layers-hidden');
-}
-
-syncLayersPanelState();
+setSatelliteVisibility(true);
+start();
