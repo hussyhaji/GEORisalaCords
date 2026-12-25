@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <div class="app">
@@ -30,6 +30,20 @@
   </header>
   <section id="results"></section>
  </main>
+</div>
+
+<!-- shown only while the maps are being downloaded for the first time -->
+<div id="loader" hidden>
+ <div class="ld-in">
+  <svg class="ld-rose" viewBox="-50 -50 100 100" aria-hidden="true">
+   <circle r="47"/><circle r="41"/>
+   <g class="ld-star"><path d="M0-38 7-7 38 0 7 7 0 38-7 7-38 0-7-7Z"/><path class="b" d="M0-25 6-6 25 0 6 6 0 25-6 6-25 0-6-6Z" transform="rotate(45)"/></g>
+  </svg>
+  <h2 id="ldTitle">الخرائط جار للتحميل للمرة الاُولٰى</h2>
+  <p>تُحفظ الخرائط في جهازك لتفتح سريعًا في المرات القادمة، فيرجى الانتظار قليلًا.</p>
+  <div class="ld-bar" id="ldBar" role="progressbar" aria-labelledby="ldTitle" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="ldFill"></div></div>
+  <div class="ld-info"><span>الخرائط: <span id="ldCount"></span></span><span id="ldPct"></span></div>
+ </div>
 </div>
 
 <div id="viewer" hidden>
@@ -66,6 +80,6 @@
  </span>
 </div>
 
-<script src="mapsearch.js?v=5"></script>
+<script src="mapsearch.js?v=6"></script>
 </body>
 </html>

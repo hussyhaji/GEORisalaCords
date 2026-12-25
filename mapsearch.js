@@ -4,11 +4,12 @@ const $=id=>document.getElementById(id);
 const fmt=n=>n.toLocaleString('ar');
 const norm=s=>(s||'').replace(/[\u064B-\u065F\u0670\u0640]/g,'').replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/\s+/g,' ').trim();
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const src=f=>IMG_DIR+encodeURI(f);
+const BLOBS=new Map(); /* filename -> blob URL of the cached image */
+const src=f=>BLOBS.get(f)||IMG_DIR+encodeURIComponent(f);
 const drawer=matchMedia('(max-width:900px),(max-height:520px)');
 let MAPS=[],NAMES=[],cur=null,act=-1;
 
-function fromVia(o){return Object.values(o).map(e=>({f:e.filename,u:e.unit==='percent'?'percent':'pixel',r:(e.regions||[]).map(g=>{
+function fromVia(o){return Object.values(o).map(e=>({f:e.filename,s:e.size>0?e.size:0,u:e.unit==='percent'?'percent':'pixel',r:(e.regions||[]).map(g=>{
  const a=g.shape_attributes,n=(g.region_attributes.name||'').trim();
  if(!n)return null;
  if(a.name==='rect')return{shape:'rect',x:a.x,y:a.y,w:a.width,h:a.height,n};
@@ -30,8 +31,60 @@ function build(list){
  showEmpty();
 }
 async function init(){
- try{const r=await fetch(JSON_URL);if(!r.ok)throw 0;build(fromVia(await r.json()))}
- catch(e){loadFail()}
+ let list;
+ try{const r=await fetch(JSON_URL);if(!r.ok)throw 0;list=fromVia(await r.json())}
+ catch(e){loadFail();return}
+ try{await preload(list)}catch(e){console.warn('preload',e)} /* the gallery still works from the network */
+ build(list);
+ hideLoader();
+}
+
+/* ---- First visit: download every map behind a loading screen and keep it in the browser cache ----
+   The cache key includes the file size from the JSON, so a replaced image is downloaded again.
+   To force everyone to download again, change the CACHE name. */
+const CACHE='oldmaps-v1';
+async function preload(list){
+ let cache=null;
+ try{cache=await caches.open(CACHE)}catch(e){} /* unavailable without https/localhost */
+ const items=list.map(m=>({f:m.f,size:m.s,url:new URL(IMG_DIR+encodeURIComponent(m.f)+'?s='+m.s,location.href).href}));
+ const keep=(it,blob)=>BLOBS.set(it.f,URL.createObjectURL(blob));
+ const missing=[];
+ for(const it of items){
+  const hit=cache&&await cache.match(it.url).catch(()=>null);
+  if(hit)keep(it,await hit.blob());else missing.push(it);
+ }
+ if(cache){
+  const valid=new Set(items.map(it=>it.url));
+  for(const k of await cache.keys())if(!valid.has(k.url))await cache.delete(k);
+ }
+ if(!missing.length)return;
+
+ const total=missing.reduce((a,it)=>a+it.size,0)||1,got=new Map();let done=0;
+ const draw=()=>{
+  const n=[...got.values()].reduce((a,b)=>a+b,0),pct=done===missing.length?100:Math.min(99,Math.floor(n/total*100));
+  $('ldFill').style.width=pct+'%';$('ldBar').setAttribute('aria-valuenow',pct);
+  $('ldPct').textContent=fmt(pct)+'٪';
+  $('ldCount').textContent=`${fmt(done)} من ${fmt(missing.length)}`;
+ };
+ document.body.classList.add('lock');$('loader').hidden=false;draw();
+ const get=async it=>{
+  try{
+   const r=await fetch(it.url);if(!r.ok)throw new Error(r.status+' '+it.f);
+   const type=r.headers.get('content-type')||'image/jpeg',rd=r.body.getReader(),parts=[];let n=0;
+   for(;;){const{done:end,value}=await rd.read();if(end)break;parts.push(value);n+=value.length;got.set(it.f,Math.min(n,it.size));draw()}
+   const blob=new Blob(parts,{type});
+   if(cache)await cache.put(it.url,new Response(blob,{headers:{'Content-Type':type}})).catch(e=>console.warn('cache',e));
+   keep(it,blob);
+  }catch(e){console.warn('preload',e)} /* this map loads normally, and is tried again next visit */
+  got.set(it.f,it.size);done++;draw();
+ };
+ const queue=[...missing];
+ await Promise.all([1,2,3].map(async()=>{while(queue.length)await get(queue.shift())}));
+}
+function hideLoader(){
+ const l=$('loader');if(l.hidden)return;
+ document.body.classList.remove('lock');l.classList.add('done');
+ setTimeout(()=>{l.hidden=true},600);
 }
 function loadFail(){
  $('results').innerHTML='<div class="empty"><p>تعذّر تحميل ملف <bdi dir="ltr">3MapsJson.json</bdi>. تأكد أنه في نفس مجلد الصفحة وافتح الصفحة عبر خادم محلي (مثل <bdi dir="ltr">python -m http.server</bdi>)، أو اختر الملف يدويًا.</p><p><button class="pill" id="pickJson" type="button">اختيار ملف JSON</button><input type="file" id="jsonFile" accept=".json,application/json" hidden></p></div>';
