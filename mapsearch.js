@@ -1,5 +1,9 @@
 /* ---- Data: read from 3MapsJson.json in the same folder ---- */
 const JSON_URL='3MapsJson.json', IMG_DIR='oldmaps/';
+/* Opened by double-click (file://) the browser blocks fetch(), so the data comes from local-data.js
+   (made by make-thumbs.py) and the images are loaded directly. Online nothing changes. */
+const LOCAL=location.protocol==='file:';
+const localData=()=>new Promise((ok,no)=>{const s=document.createElement('script');s.src='local-data.js';s.onload=()=>ok(window.LOCAL_DATA);s.onerror=()=>no(new Error('local-data.js'));document.head.appendChild(s)});
 const $=id=>document.getElementById(id);
 const fmt=n=>n.toLocaleString('ar');
 const norm=s=>(s||'').replace(/[\u064B-\u065F\u0670\u0640]/g,'').replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/\s+/g,' ').trim();
@@ -31,6 +35,11 @@ function build(list){
 }
 async function init(){
  let list;
+ if(LOCAL){
+  try{const d=await localData();list=fromVia(d.maps);THUMBS=d.thumbs}
+  catch(e){console.warn(e);loadFail();return}
+  build(list);return;
+ }
  const thumbs=fetch(IMG_DIR+'thumbs/index.json').then(r=>r.ok?r.json():{}).catch(()=>({}));
  try{const r=await fetch(JSON_URL);if(!r.ok)throw 0;list=fromVia(await r.json())}
  catch(e){loadFail();return}
@@ -51,6 +60,7 @@ const fullUrl=m=>new URL(IMG_DIR+encodeURIComponent(m.f)+'?s='+m.s,location.href
 const openCache=()=>('caches' in window?caches.open(CACHE).catch(()=>null):Promise.resolve(null)); /* needs https/localhost */
 const LOADS=new Map(); /* filename -> {promise,pct,on:Set} while downloading */
 function loadFull(m,onPct){
+ if(LOCAL)return Promise.resolve(fullUrl(m));
  if(BLOBS.has(m.f))return Promise.resolve(BLOBS.get(m.f));
  let job=LOADS.get(m.f);
  if(!job){job={pct:0,on:new Set()};LOADS.set(m.f,job);

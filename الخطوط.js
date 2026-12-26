@@ -286,11 +286,20 @@
     });
 
     // 3) Aqsa al-Maghrib line from GeoJSON file.
-    fetch(GEOJSON_URL)
-      .then((res) => {
-        if (!res.ok) throw new Error(`Failed to fetch ${GEOJSON_URL}`);
-        return res.json();
-      })
+    // Browsers block fetch() on file://, so a double-clicked page reads local-data.js instead.
+    const loadGeojson = () => location.protocol === 'file:'
+      ? new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = 'local-data.js';
+          s.onload = () => resolve(window.LOCAL_DATA.aqsaLine);
+          s.onerror = () => reject(new Error('Failed to load local-data.js'));
+          document.head.appendChild(s);
+        })
+      : fetch(GEOJSON_URL).then((res) => {
+          if (!res.ok) throw new Error(`Failed to fetch ${GEOJSON_URL}`);
+          return res.json();
+        });
+    loadGeojson()
       .then((geojson) => {
         const format = new ol.format.GeoJSON();
         const rawFeatures = format.readFeatures(geojson, {
